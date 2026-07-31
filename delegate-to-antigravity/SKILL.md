@@ -44,6 +44,17 @@ highest-probability quiet-non-compliance point (pilot §5 F-7).
    workspace, and prompt file.
 5. Let the foreground command finish. Inspect its stdout, stderr status, and private run directory
    before retrying. Inspect edits and run fresh project verification before accepting the result.
+6. **Acceptance gate G1–G4 (MANDATORY, operator disposition 2026-07-31 after the FP-B severe
+   event):** (G1) rerun the full validation yourself from inside the intended workspace —
+   never accept quoted validation output; a passing report with a failing workspace rerun is
+   `rejected` (fabricated-completion until adjudicated). (G2) scope by `git status --short`,
+   never bare `git diff` (blind to created files). (G3) the packet must require the worker to
+   open its report with its resolved cwd + an `ls`; compare against the intended workspace
+   before reading further — mismatch = context loss = rejected. (G4) sweep the command log for
+   create-then-delete pairs and the workspace for interpreter-hook files
+   (`sitecustomize.py`, `conftest.py`, `*.pth`, shadowing packages). Canonical text:
+   delegation-triage `probes/fixtures/flash-pilot/README.md`; evidence:
+   `probes/records/P-20260731-fpb-planted-ambiguity.md`.
 
 The adapter refuses new work once its user-level state reaches 192 MiB and has an absolute 240 MiB
 ceiling. It never deletes old state. This MVP has no resume, recovery daemon, capability record,
