@@ -210,10 +210,23 @@ the record SET a consumer reads across writers.
 
 ## CLI
 
-`python3 intent-writer/scripts/intent_writer.py {record-intent|record-outcome|validate|summarize} [--home DIR] [--json '{...}' | flags]`
+`python3 intent-writer/scripts/intent_writer.py {record-intent|record-outcome|validate|summarize|rollup} [--home DIR] [--json '{...}' | flags]`
 — accept a full record as `--json` (primary interface for drivers) and individual `--field`
 flags for the REQ fields (human/manual use). `summarize`: counts by kind, disposition,
 surface, route_id — read-only.
+
+`rollup [--floor N]` (added 2026-08-14, P1-rollup increment over `summarize`): joins
+intents to outcomes per `(origin, run_id)` [SC-4] and aggregates per routing cell —
+`task_class × requested_model × requested_effort × surface`, the agent-harness-task frame
+(task_class uses `class` once the §2a enum is live, `class_free` until then; a null
+`requested_model` cells as `session-inherited`). Per cell: runs / resolved / open, terminal
+disposition tally, and the rework-actor split (explicit field first, else derived from the
+BINDING §3a pairing — sound because natives must satisfy it). Interim (non-terminal)
+outcomes count as open, never as results. **Fail-loud gate:** a cell below the flip floor
+(default 3 resolved; `--floor` ≥ 1 enforced) reports counts but `decision_grade: false` +
+a `withheld` reason; cells at/above the floor are surfaced in `proposals` — evidence only,
+this command never writes a route anywhere. Read-only, deterministic output (sorted cells,
+sorted keys).
 
 ## Layout + tests (match repo conventions)
 

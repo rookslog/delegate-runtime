@@ -37,6 +37,7 @@ from intent_writer import (
     normalize_model,
     origin_of,
     read_records,
+    rollup,
     store_files,
     store_lock,
     store_path,
@@ -780,6 +781,104 @@ class ValidateAndSummarizeTests(StoreTestCase):
         report = summarize(self.home)
         self.assertEqual(report["record_count"], 0)
         self.assertEqual(report["by_kind"], {})
+
+
+class RollupTests(StoreTestCase):
+    """P1 rollup: intent ⋈ outcome joined per routing cell (task_class × requested_model ×
+    requested_effort × surface), decision-grade withheld below the flip floor."""
+
+    def _run(self, run_id, *, origin=None, effort="high", task="bounded-implementation",
+             disposition=None, terminal=True, rework_actor=None):
+        extra = {"origin": origin} if origin else {}
+        write_record(
+            self.home,
+            intent(run_id=run_id, requested_effort=effort,
+                   task_class={"class": None, "class_free": task}, **extra),
+        )
+        if disposition is not None:
+            fields = {"run_id": run_id, "disposition": disposition, "terminal": terminal, **extra}
+            if rework_actor is not None:
+                fields["rework_actor"] = rework_actor
+            write_record(self.home, outcome(**fields))
+
+    def test_rollup_joins_per_origin_and_cells_by_task_model_effort_surface(self):
+        # SC-4: the same run name under two origins is two runs; the outcome joins
+        # only to ITS origin's intent.
+        self._run("run-1", disposition="accepted")
+        self._run("run-1", origin="other-host", disposition=None)
+        report = rollup(self.home)
+        self.assertEqual(report["cell_count"], 1)  # same cell, two runs
+        cell = report["cells"][0]
+        self.assertEqual(
+            (cell["task_class"], cell["requested_model"], cell["requested_effort"], cell["surface"]),
+            ("bounded-implementation", "anthropic:claude-opus-5", "high", "per-call"),
+        )
+        self.assertEqual((cell["runs"], cell["resolved"], cell["open"]), (2, 1, 1))
+        self.assertEqual(cell["dispositions"], {"accepted": 1})
+
+    def test_rollup_withholds_decision_grade_below_the_flip_floor(self):
+        self._run("run-1", disposition="accepted")
+        self._run("run-2", disposition="accepted")
+        report = rollup(self.home)
+        cell = report["cells"][0]
+        self.assertFalse(cell["decision_grade"])
+        self.assertIn("below flip floor", cell["withheld"])
+        self.assertEqual(report["proposals"], [])
+
+    def test_rollup_surfaces_a_proposal_at_the_floor_and_applies_nothing(self):
+        # accepted-after-rework carries the free rework_actor; plain accepted's §3a
+        # pairing binds rework_actor to "none" (enforced by the writer).
+        self._run("run-0", disposition="accepted-after-rework", rework_actor="delegate")
+        self._run("run-1", disposition="accepted")
+        self._run("run-2", disposition="accepted")
+        report = rollup(self.home)
+        cell = report["cells"][0]
+        self.assertTrue(cell["decision_grade"])
+        self.assertNotIn("withheld", cell)
+        self.assertEqual(len(report["proposals"]), 1)
+        proposal = report["proposals"][0]
+        self.assertEqual(proposal["resolved"], 3)
+        self.assertEqual(proposal["dispositions"], {"accepted": 2, "accepted-after-rework": 1})
+        # Surfacing only: the report carries evidence, never a route mutation.
+        self.assertNotIn("route_id", proposal)
+        self.assertEqual(cell["rework_actors"], {"delegate": 1, "none": 2})
+
+    def test_rollup_counts_interim_outcomes_as_open_not_resolved(self):
+        # parked is the native non-terminal interim state (§3a pairing: terminal false).
+        self._run("run-1", disposition="parked", terminal=False)
+        report = rollup(self.home)
+        cell = report["cells"][0]
+        self.assertEqual((cell["runs"], cell["resolved"], cell["open"]), (1, 0, 1))
+        self.assertEqual(cell["dispositions"], {})  # interim states are not results
+
+    def test_rollup_splits_cells_on_every_axis(self):
+        self._run("run-1", effort="high", disposition="accepted")
+        self._run("run-2", effort="medium", disposition="accepted")
+        self._run("run-3", task="review", disposition="accepted")
+        report = rollup(self.home)
+        self.assertEqual(report["cell_count"], 3)
+        self.assertEqual([c["runs"] for c in report["cells"]], [1, 1, 1])
+
+    def test_rollup_refuses_a_floor_below_one(self):
+        code, _, err = self.run_cli("rollup", "--floor", "0")
+        self.assertEqual(code, 1)
+        self.assertIn("floor", err)
+
+    def test_rollup_cli_prints_deterministic_json(self):
+        self._run("run-1", disposition="accepted")
+        code, out, _ = self.run_cli("rollup")
+        self.assertEqual(code, 0)
+        first = json.loads(out)
+        code, out2, _ = self.run_cli("rollup")
+        self.assertEqual(out, out2)
+        self.assertEqual(first["floor"], 3)
+        self.assertEqual(first["v"], V)
+
+    def test_rollup_on_an_empty_store_reports_zero_cells(self):
+        report = rollup(self.home)
+        self.assertEqual(report["cell_count"], 0)
+        self.assertEqual(report["cells"], [])
+        self.assertEqual(report["proposals"], [])
 
 
 class CliTests(StoreTestCase):

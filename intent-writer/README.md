@@ -32,6 +32,7 @@ python3 $S record-outcome --run-id run-a --disposition accepted --terminal \
 
 python3 $S validate      # exit 1 on the first bad line
 python3 $S summarize     # counts by kind / disposition / surface / route_id
+python3 $S rollup        # intent⋈outcome per routing cell; decision grade withheld below the flip floor (--floor, default 3)
 ```
 
 Drivers should prefer `--json '{...}'` — it reaches every optional field, where the flags cover

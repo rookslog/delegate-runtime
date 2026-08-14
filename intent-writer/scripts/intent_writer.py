@@ -1127,6 +1127,109 @@ def summarize(home: Path) -> dict[str, object]:
     }
 
 
+# The recorded flip floor (delegate-policy STATE/CONTRACT discipline): a cell needs at
+# least this many resolved runs before its evidence is decision-grade. The rollup
+# SURFACES cleared cells as proposals; it never writes a route anywhere.
+FLIP_FLOOR_DEFAULT = 3
+
+
+def rollup(home: Path, floor: int = FLIP_FLOOR_DEFAULT) -> dict[str, object]:
+    """Join intents to their outcomes per (origin, run_id) [SC-4] and aggregate per
+    routing cell: task_class × requested_model × requested_effort × surface — the
+    agent-harness-task frame. Cells below `floor` report counts but withhold
+    decision grade (fail-loud, never silently thin evidence)."""
+    if floor < 1:
+        raise RecordError(f"floor must be >= 1, got {floor} (a zero floor defeats the gate)")
+    records = read_records(store_files(home))
+    intents: dict[tuple[object, object], dict[str, object]] = {}
+    for record in records:
+        if record["kind"] == "intent":
+            intents[(origin_of(record), record["run_id"])] = record
+    terminal_by_run: dict[tuple[object, object], dict[str, object]] = {}
+    unjoined_outcomes = 0
+    for record in records:
+        if record["kind"] != "outcome":
+            continue
+        key = (origin_of(record), record["run_id"])
+        if key not in intents:
+            unjoined_outcomes += 1  # writer prevents this; a partial read can still see it
+        elif record.get("terminal") is True:
+            terminal_by_run[key] = record  # store invariant: at most one per run
+
+    cells: dict[tuple[str, str, str, str], dict[str, object]] = {}
+    for key, record in intents.items():
+        task_class = record["task_class"]
+        # class is null in native records until the §2a enum is ratified and enforced;
+        # prefer it the day it goes live, fall back to the native term meanwhile.
+        label = task_class.get("class") or task_class.get("class_free")
+        requested_model = record.get("requested_model")
+        model_id = requested_model["id"] if isinstance(requested_model, dict) else "session-inherited"
+        cell_key = (str(label), str(model_id), str(record["requested_effort"]), str(record["surface"]))
+        cell = cells.setdefault(
+            cell_key,
+            {"runs": 0, "resolved": 0, "open": 0, "dispositions": Counter(), "rework_actors": Counter()},
+        )
+        cell["runs"] += 1
+        terminal = terminal_by_run.get(key)
+        if terminal is None:
+            cell["open"] += 1  # interim (non-terminal) outcomes are not results
+        else:
+            cell["resolved"] += 1
+            disposition = str(terminal["disposition"])
+            cell["dispositions"][disposition] += 1
+            # Explicit field first; otherwise the §3a pairing BINDS the value for this
+            # disposition (e.g. accepted ⇒ none), so deriving it is sound, not a guess.
+            actor = terminal.get(
+                "rework_actor", DISPOSITION_PAIRINGS.get(disposition, {}).get("rework_actor")
+            )
+            if actor is not None:
+                cell["rework_actors"][str(actor)] += 1
+
+    out_cells: list[dict[str, object]] = []
+    proposals: list[dict[str, object]] = []
+    for cell_key in sorted(cells):
+        label, model_id, effort, surface = cell_key
+        cell = cells[cell_key]
+        entry: dict[str, object] = {
+            "task_class": label,
+            "requested_model": model_id,
+            "requested_effort": effort,
+            "surface": surface,
+            "runs": cell["runs"],
+            "resolved": cell["resolved"],
+            "open": cell["open"],
+            "dispositions": dict(cell["dispositions"]),
+            "rework_actors": dict(cell["rework_actors"]),
+            "decision_grade": cell["resolved"] >= floor,
+        }
+        if entry["decision_grade"]:
+            proposals.append(
+                {
+                    "task_class": label,
+                    "requested_model": model_id,
+                    "requested_effort": effort,
+                    "surface": surface,
+                    "resolved": entry["resolved"],
+                    "dispositions": entry["dispositions"],
+                    "rework_actors": entry["rework_actors"],
+                }
+            )
+        else:
+            entry["withheld"] = (
+                f"below flip floor: resolved {cell['resolved']} < {floor}"
+            )
+        out_cells.append(entry)
+
+    return {
+        "v": V,
+        "floor": floor,
+        "cell_count": len(out_cells),
+        "cells": out_cells,
+        "proposals": proposals,
+        "unjoined_outcomes": unjoined_outcomes,
+    }
+
+
 def _with_kind(raw: object, kind: str) -> dict[str, object]:
     if not isinstance(raw, dict):
         raise RecordError("record must be a JSON object")
@@ -1325,6 +1428,11 @@ def command_summarize(args: argparse.Namespace, home: Path) -> int:
     return 0
 
 
+def command_rollup(args: argparse.Namespace, home: Path) -> int:
+    print(json.dumps(rollup(home, floor=args.floor), sort_keys=True))
+    return 0
+
+
 def _add_home(command: argparse.ArgumentParser) -> None:
     command.add_argument("--home", help="record store directory (default ~/.delegation/v2)")
 
@@ -1381,6 +1489,16 @@ def parser() -> argparse.ArgumentParser:
     summary = commands.add_parser("summarize")
     _add_home(summary)
     summary.set_defaults(handler=command_summarize)
+
+    roll = commands.add_parser("rollup")
+    _add_home(roll)
+    roll.add_argument(
+        "--floor",
+        type=int,
+        default=FLIP_FLOOR_DEFAULT,
+        help="resolved-run count below which a cell's decision grade is withheld",
+    )
+    roll.set_defaults(handler=command_rollup)
     return result
 
 
