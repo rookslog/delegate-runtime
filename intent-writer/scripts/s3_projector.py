@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""S3→v2 projector: the Codex orchestration-learning ledger, projected into v2 records.
+"""S3→v2 projector: the Codex telemetry/orchestration-learning ledger, projected into v2 records.
 
 Implements the crosswalk's ratified projector rules (v0.2.4) plus the FILED intent-side
 rules (2026-08-14 projector-rules proposal, delegate-policy — surface omitted, riders
