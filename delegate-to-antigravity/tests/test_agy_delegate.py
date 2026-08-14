@@ -100,6 +100,20 @@ class AgyDelegateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 3)
         self.assertIn("model", result.stderr.lower())
 
+    def test_run_accepts_a_bare_id_from_a_tab_separated_listing(self) -> None:
+        # Current agy prints "<id>\t<display name>" lines; the bare id must match.
+        self.env["FAKE_MODELS"] = (
+            "known\tKnown Display (High)\nimplementation\tImpl Display (Medium)\n"
+        )
+        result = self.invoke(*self.run_args("review"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_run_rejects_a_display_name_only_match(self) -> None:
+        self.env["FAKE_MODELS"] = "known\tKnown Display (High)\n"
+        result = self.invoke(*self.run_args("review", model="Known Display (High)"))
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("model", result.stderr.lower())
+
     def test_run_requires_a_private_current_user_prompt_file(self) -> None:
         self.prompt.chmod(0o644)
         rejected = self.invoke(*self.run_args("review"))

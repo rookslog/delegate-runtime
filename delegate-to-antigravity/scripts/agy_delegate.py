@@ -140,8 +140,15 @@ def provider_models(agy_bin: str) -> str:
 
 
 def ensure_listed_model(agy_bin: str, model: str) -> None:
+    # `agy models` emits tab-separated "<id>\t<display name>" lines; older builds
+    # emitted bare ids. Compare against the first tab field so both formats match.
     listing = provider_models(agy_bin)
-    if model not in {line for line in listing.splitlines() if line.strip()}:
+    listed = {
+        line.split("\t", 1)[0].strip()
+        for line in listing.splitlines()
+        if line.strip()
+    }
+    if model not in listed:
         raise DelegateError(MODEL_ERROR, "requested model is not listed by agy")
 
 
@@ -224,7 +231,7 @@ def command_run(args: argparse.Namespace) -> int:
         raise DelegateError(CONFIG_ERROR, "timeout must be from 1 to 3600 seconds")
     model = validate_model(args.model)
     workspace = validate_workspace(args.workspace)
-    prompt = read_prompt(args.prompt_file)
+    prompt = read_prompt(args.prompt_file) + G3_PACKET_REQUIREMENT
     ensure_listed_model(args.agy_bin, model)
 
     state_root = private_directory(Path(args.state_root).expanduser())
