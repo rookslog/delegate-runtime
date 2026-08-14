@@ -35,7 +35,17 @@ touch = os.environ.get("FAKE_TOUCH")
 if touch:
     Path(touch).write_text("made by worker\\n", encoding="utf-8")
 time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
-sys.stdout.write(os.environ.get("FAKE_STDOUT", "provider-result\\n"))
+if os.environ.get("FAKE_STDOUT_TEMPLATE_WORKTREE"):
+    result = {{"event": "result", "result": {{
+        "conversation_id": "c-1", "status": "SUCCESS", "response": "done",
+        "structured_output": {{
+            "outcome": "completed", "summary": "s",
+            "claimed_files_changed": [os.getcwd() + "/made.txt"],
+            "verification_attempted": [], "remaining_risks": []}},
+        "usage": {{"total_tokens": 1}}}}}}
+    sys.stdout.write(json.dumps(result) + "\\n")
+else:
+    sys.stdout.write(os.environ.get("FAKE_STDOUT", "provider-result\\n"))
 sys.stderr.write(os.environ.get("FAKE_STDERR", ""))
 raise SystemExit(int(os.environ.get("FAKE_EXIT", "0")))
 """
@@ -135,7 +145,7 @@ class AgyDelegateTests(unittest.TestCase):
             cwd=self.workspace, check=True,
         )
 
-    def stream_lines(self, *extra: dict) -> str:
+    def stream_lines(self, *extra: dict, result_extra: dict | None = None) -> str:
         init = {"event": "init", "conversation_id": "c-1", "init": {
             "model": "known", "cwd": "/x",
             "tools": ["ask_permission", "list_permissions"],
@@ -144,7 +154,8 @@ class AgyDelegateTests(unittest.TestCase):
             "conversation_id": "c-1", "status": "SUCCESS", "response": "done\n",
             "duration_seconds": 1.0, "num_turns": 1,
             "usage": {"input_tokens": 10, "output_tokens": 5, "thinking_tokens": 0,
-                      "cache_read_tokens": 0, "total_tokens": 15}}}
+                      "cache_read_tokens": 0, "total_tokens": 15},
+            **(result_extra or {})}}
         return "\n".join(json.dumps(e) for e in (init, *extra, result)) + "\n"
 
     def status_of(self, result: subprocess.CompletedProcess[str]) -> dict:
@@ -163,6 +174,11 @@ class AgyDelegateTests(unittest.TestCase):
         self.assertIn("--log-file", argv)
         self.assertIn("--disable-slash-commands", argv)
         self.assertEqual(argv[argv.index("--output-format") + 1], "stream-json")
+        # Measured 2026-08-14: without --add-dir, headless accept-edits writes land in
+        # Antigravity's own scratch workspace, not the cwd.
+        self.assertEqual(
+            argv[argv.index("--add-dir") + 1], str(self.workspace.resolve())
+        )
 
     def test_run_adds_the_mandatory_g3_report_header_to_the_worker_packet(self) -> None:
         record = self.base / "g3-argv.json"
@@ -189,6 +205,7 @@ class AgyDelegateTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--mode") + 1], "accept-edits")
         self.assertIn("--sandbox", argv)
         self.assertNotIn("--dangerously-skip-permissions", argv)
+        self.assertTrue(argv[argv.index("--add-dir") + 1].endswith("/worktree"))
 
     def test_implementation_requires_a_git_workspace(self) -> None:
         result = self.invoke(*self.run_args("implementation-auto", model="implementation"))
@@ -229,6 +246,87 @@ class AgyDelegateTests(unittest.TestCase):
         self.assertEqual((row["profile"], row["model"], row["conversation_id"]),
                          ("review", "known", "c-1"))
         self.assertNotIn("TOP SECRET", ledger[0])
+
+    def test_structured_run_passes_shipped_schema_and_surfaces_structured_output(self) -> None:
+        record = self.base / "structured-argv.json"
+        self.env["FAKE_RECORD"] = str(record)
+        self.env["FAKE_STDOUT"] = self.stream_lines(result_extra={
+            "structured_output": {"outcome": "completed", "summary": "did the thing",
+                                  "claimed_files_changed": [],
+                                  "verification_attempted": [], "remaining_risks": []}})
+        result = self.invoke(*self.run_args("review"), "--structured")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = json.loads(record.read_text(encoding="utf-8"))
+        schema_arg = argv[argv.index("--json-schema") + 1]
+        self.assertTrue(schema_arg.endswith("schemas/delegate-result.schema.json"))
+        self.assertIn("STRUCTURED RESULT", argv[argv.index("-p") + 1])
+        status = self.status_of(result)
+        self.assertEqual(status["structured"]["outcome"], "completed")
+
+    def test_unstructured_run_passes_no_schema(self) -> None:
+        record = self.base / "plain-argv.json"
+        self.env["FAKE_RECORD"] = str(record)
+        result = self.invoke(*self.run_args("review"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = json.loads(record.read_text(encoding="utf-8"))
+        self.assertNotIn("--json-schema", argv)
+        self.assertIsNone(self.status_of(result)["structured"])
+
+    def test_structured_claims_are_checked_against_measured_changes(self) -> None:
+        self.git_workspace()
+        self.env["FAKE_TOUCH"] = "made.txt"
+        self.env["FAKE_STDOUT"] = self.stream_lines(result_extra={
+            "structured_output": {"outcome": "completed", "summary": "s",
+                                  "claimed_files_changed": ["other.txt"],
+                                  "verification_attempted": [], "remaining_risks": []}})
+        result = self.invoke(
+            *self.run_args("implementation-auto", model="implementation"), "--structured"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status = self.status_of(result)
+        self.assertEqual(status["changed_files"], ["made.txt"])
+        self.assertIs(status["claims_match"], False)
+
+    def test_structured_claims_match_when_accurate(self) -> None:
+        self.git_workspace()
+        self.env["FAKE_TOUCH"] = "made.txt"
+        self.env["FAKE_STDOUT"] = self.stream_lines(result_extra={
+            "structured_output": {"outcome": "completed", "summary": "s",
+                                  "claimed_files_changed": ["made.txt"],
+                                  "verification_attempted": [], "remaining_risks": []}})
+        result = self.invoke(
+            *self.run_args("implementation-auto", model="implementation"), "--structured"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIs(self.status_of(result)["claims_match"], True)
+
+    def test_absolute_claimed_paths_under_the_worktree_still_match(self) -> None:
+        # Live workers claim absolute paths; porcelain is worktree-relative.
+        self.git_workspace()
+        self.env["FAKE_TOUCH"] = "made.txt"
+        self.env["FAKE_STDOUT_TEMPLATE_WORKTREE"] = "1"
+        result = self.invoke(
+            *self.run_args("implementation-auto", model="implementation"), "--structured"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIs(self.status_of(result)["claims_match"], True)
+
+    def test_resume_conversation_rides_the_same_hardened_argv(self) -> None:
+        record = self.base / "resume-argv.json"
+        self.env["FAKE_RECORD"] = str(record)
+        conversation = "8c3a4957-f18c-476f-ac02-4cc520754459"
+        result = self.invoke(
+            *self.run_args("review"), "--resume-conversation", conversation
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual(argv[argv.index("--conversation") + 1], conversation)
+        self.assertIn("--sandbox", argv)
+
+    def test_resume_conversation_rejects_a_malformed_id(self) -> None:
+        result = self.invoke(*self.run_args("review"), "--resume-conversation", "--yolo")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("conversation", result.stderr.lower())
 
     def test_permission_denial_markers_are_counted(self) -> None:
         denial = {"event": "step_update", "step_update": {

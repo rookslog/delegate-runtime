@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import selectors
 import subprocess
 import sys
@@ -26,6 +27,14 @@ G3_PACKET_REQUIREMENT = (
     "\n\nG3 ACCEPTANCE GATE: Your final report must open with the resolved working "
     "directory (`pwd -P`) and an `ls` of that directory."
 )
+STRUCTURED_REQUIREMENT = (
+    "\n\nSTRUCTURED RESULT: finish by returning the structured result the enforced "
+    "schema requires (outcome, summary, claimed_files_changed, verification_attempted, "
+    "remaining_risks). List claimed_files_changed as paths relative to your working "
+    "directory."
+)
+SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schemas" / "delegate-result.schema.json"
+CONVERSATION_RE = re.compile(r"^[0-9a-fA-F][0-9a-fA-F-]{7,63}$")
 
 
 class DelegateError(Exception):
@@ -37,10 +46,17 @@ class DelegateError(Exception):
 
 
 def build_run_argv(
-    agy_bin: str, profile: str, model: str, log_file: Path, prompt: str
+    agy_bin: str, profile: str, model: str, log_file: Path, prompt: str,
+    workdir: Path, structured: bool = False, resume: str | None = None,
 ) -> list[str]:
-    """Build the only provider invocation this adapter permits."""
-    argv = [agy_bin, "--model", model]
+    """Build the only provider invocation this adapter permits.
+
+    ``--add-dir`` is mandatory: measured 2026-08-14 (twice — sandbox-scratchpad AND
+    home-rooted worktrees), headless accept-edits without it writes into Antigravity's
+    own scratch workspace (`~/.gemini/antigravity-cli/scratch/`) instead of the cwd,
+    while still reporting SUCCESS. The claims_match check caught it live.
+    """
+    argv = [agy_bin, "--model", model, "--add-dir", str(workdir)]
     if profile == "review":
         argv.extend(["--mode", "plan", "--sandbox"])
     elif profile == "implementation-auto":
@@ -51,6 +67,10 @@ def build_run_argv(
         argv.extend(["--mode", "accept-edits", "--sandbox"])
     else:  # argparse validates profiles; keep this helper safe to call directly.
         raise DelegateError(CONFIG_ERROR, "unsupported profile")
+    if structured:
+        argv.extend(["--json-schema", str(SCHEMA_PATH)])
+    if resume is not None:
+        argv.extend(["--conversation", resume])
     return [
         *argv,
         "--output-format", "stream-json",
@@ -228,7 +248,7 @@ def parse_stream(stdout_log: Path) -> dict[str, object]:
     """
     telemetry: dict[str, object] = {
         "conversation_id": None, "provider_status": None,
-        "total_tokens": None, "permission_suspect": 0,
+        "total_tokens": None, "permission_suspect": 0, "structured": None,
     }
     try:
         lines = stdout_log.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -247,6 +267,7 @@ def parse_stream(stdout_log: Path) -> dict[str, object]:
             telemetry["conversation_id"] = result.get("conversation_id")
             telemetry["provider_status"] = result.get("status")
             telemetry["total_tokens"] = (result.get("usage") or {}).get("total_tokens")
+            telemetry["structured"] = result.get("structured_output")
         elif kind != "init":  # init lists permission tools; never a denial
             lowered = line.lower()
             if "permission" in lowered and any(
@@ -329,7 +350,12 @@ def command_run(args: argparse.Namespace) -> int:
         raise DelegateError(CONFIG_ERROR, "timeout must be from 1 to 3600 seconds")
     model = validate_model(args.model)
     workspace = validate_workspace(args.workspace)
+    resume = args.resume_conversation
+    if resume is not None and not CONVERSATION_RE.fullmatch(resume):
+        raise DelegateError(CONFIG_ERROR, "malformed conversation id")
     prompt = read_prompt(args.prompt_file) + G3_PACKET_REQUIREMENT
+    if args.structured:
+        prompt += STRUCTURED_REQUIREMENT
     ensure_listed_model(args.agy_bin, model)
 
     state_root = private_directory(Path(args.state_root).expanduser())
@@ -344,10 +370,13 @@ def command_run(args: argparse.Namespace) -> int:
     worktree = (
         git_worktree(workspace, run_dir) if args.profile == "implementation-auto" else None
     )
-    argv = build_run_argv(args.agy_bin, args.profile, model, provider_log, prompt)
+    run_cwd = worktree if worktree is not None else workspace
+    argv = build_run_argv(
+        args.agy_bin, args.profile, model, provider_log, prompt,
+        workdir=run_cwd, structured=args.structured, resume=resume,
+    )
     exit_value, stopped = run_provider(
-        argv, worktree if worktree is not None else workspace,
-        state_root, stdout_log, stderr_log, args.timeout,
+        argv, run_cwd, state_root, stdout_log, stderr_log, args.timeout,
     )
     try:
         sys.stdout.write(stdout_log.read_text(encoding="utf-8", errors="replace"))
@@ -363,6 +392,24 @@ def command_run(args: argparse.Namespace) -> int:
             prune_worktree(workspace, worktree)
         status["worktree"] = str(worktree)
         status["changed_files"] = changed
+        structured = status.get("structured")
+        if isinstance(structured, dict) and isinstance(
+            structured.get("claimed_files_changed"), list
+        ):
+            # The worker's claim is communication; the porcelain listing is the
+            # observation. A mismatch is surfaced for the caller to adjudicate.
+            # Workers claim absolute paths; normalize the ones under the worktree
+            # (both the literal and the symlink-resolved spelling — /var vs
+            # /private/var on macOS).
+            prefixes = {str(worktree) + "/", str(worktree.resolve()) + "/"}
+            def relative(path: object) -> str:
+                text = str(path)
+                for prefix in prefixes:
+                    if text.startswith(prefix):
+                        return text[len(prefix):]
+                return text
+            claimed = sorted(relative(p) for p in structured["claimed_files_changed"])
+            status["claims_match"] = claimed == changed
     emit_status(status)
     append_ledger(state_root, status)
     return 0 if not stopped and exit_value == 0 else PROVIDER_ERROR
@@ -380,6 +427,8 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--workspace", required=True)
     run.add_argument("--prompt-file", required=True)
     run.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SECONDS)
+    run.add_argument("--structured", action="store_true")
+    run.add_argument("--resume-conversation")
     run.add_argument("--state-root", default=str(Path.home() / ".codex/state/delegate-to-antigravity"))
     run.add_argument("--agy-bin", default="agy")
     run.set_defaults(handler=command_run)

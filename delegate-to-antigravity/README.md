@@ -40,6 +40,19 @@ and — for implementation runs — the worktree path plus `changed_files` measu
 pruned; a changed one is left in place for the caller to review, land, and then
 `git worktree remove`.
 
+`--structured` enforces the shipped `schemas/delegate-result.schema.json` on the worker's final
+result (`outcome`, `summary`, `claimed_files_changed`, `verification_attempted`,
+`remaining_risks`); the parsed object lands in the status line as `structured`, and for
+implementation runs the adapter compares the claim against porcelain and surfaces
+`claims_match`. Note: the schema REPLACES the free-text final report, so the G3 cwd header is
+absent from structured results — `claims_match` is the load-bearing check there.
+`--resume-conversation <id>` resumes a prior trajectory through the same hardened argv.
+
+Every run passes `--add-dir <run cwd>`. This is load-bearing, not decoration: measured
+2026-08-14 (twice, different roots), headless accept-edits WITHOUT it writes into
+Antigravity's own scratch workspace (`~/.gemini/antigravity-cli/scratch/`) while reporting
+SUCCESS and claiming verification — the first live `claims_match: false` caught exactly this.
+
 Run `python3 scripts/agy_delegate.py run --help` for optional timeout, state-root, and binary
 bindings.
 

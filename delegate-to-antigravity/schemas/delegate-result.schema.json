@@ -1,0 +1,18 @@
+{
+  "type": "object",
+  "properties": {
+    "outcome": {"enum": ["completed", "blocked", "needs_review"]},
+    "summary": {"type": "string"},
+    "claimed_files_changed": {"type": "array", "items": {"type": "string"}},
+    "verification_attempted": {"type": "array", "items": {"type": "string"}},
+    "remaining_risks": {"type": "array", "items": {"type": "string"}},
+    "blocker": {"type": "string"}
+  },
+  "required": [
+    "outcome",
+    "summary",
+    "claimed_files_changed",
+    "verification_attempted",
+    "remaining_risks"
+  ]
+}

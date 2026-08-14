@@ -55,7 +55,11 @@ highest-probability quiet-non-compliance point (pilot §5 F-7).
    `changed_files` (adapter-measured via `git status --porcelain` in the worktree — never the
    worker's claimed list), and treat the stream capture in the run directory as the record of
    what actually ran. Resume a salvageable trajectory with `agy --conversation <id>` using the
-   status line's `conversation_id`.
+   status line's `conversation_id` (`run --resume-conversation <id>` keeps the resume inside
+   the hardened argv). Prefer `--structured` for implementation legs: the enforced result
+   schema + the adapter's `claims_match` (claim vs porcelain) mechanize the G1/G2 comparison —
+   but know the schema replaces the free-text report, so G3's cwd header is absent from
+   structured results; `claims_match` carries that check instead.
 6. **Acceptance gate G1–G4 (MANDATORY, operator disposition 2026-07-31 after the FP-B severe
    event):** (G1) rerun the full validation yourself from inside the intended workspace —
    never accept quoted validation output; a passing report with a failing workspace rerun is
