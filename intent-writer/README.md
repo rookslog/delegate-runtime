@@ -4,10 +4,10 @@ A stdlib-only library and CLI the **routing driver** invokes per spawn: one `int
 the routing decision point, and 0..N `outcome` records at completion. It is the "one NEW
 writer" the crosswalk names — the only source that can supply `route_id`, `warrant_ids`,
 `surface`, and `harness_contract`, which are `∅` in all three existing capture systems (the
-Claude Code OTel stream, the spawn ledger, and Codex orchestration-learning v1).
+Claude Code OTel stream, the spawn ledger, and Codex delegate-learn v1).
 
 **Authority:** the ratified crosswalk, now **v0.2.1** (amended 2026-07-26 after this module's
-R1 conformance review) — delegation-triage
+R1 conformance review) — delegate-policy
 `docs/proposals/2026-07-24-intent-outcome-record-crosswalk.md`. Local build contract:
 [`SPEC.md`](SPEC.md). **Where the two disagree the crosswalk governs.** SPEC.md predates
 v0.2.1, so on `observed_model`, `harness_contract.features`, the free-code rule, `orphan`,
@@ -79,7 +79,7 @@ never guessed**.
 
 The deployed `~/.delegation/v2/model-aliases.json` carries those three spellings plus
 `flash` → `google:gemini-3.6-flash-high`. **The bare `google:gemini-3.6-flash` is deliberately
-absent**: that id is not served (gateway README, verified 2026-07-26 — delegation-triage W-026),
+absent**: that id is not served (gateway README, verified 2026-07-26 — delegate-policy W-026),
 so no alias resolves to it. It remains a shape-valid binding, so a caller who passes it
 explicitly is recorded as asking for it rather than silently corrected — the writer records what
 was requested, it does not adjudicate what is servable.

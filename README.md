@@ -1,4 +1,4 @@
-# delegation-runtime
+# delegate-runtime
 
 Cross-runtime delegation machinery: programs a host harness (currently Codex) runs to spawn,
 govern, and reconcile delegated worker sessions on other providers' agents — today
@@ -8,27 +8,27 @@ is the driver-side v2 record writer (B-7) that emits the routing evidence those 
 
 **Status: pre-validation.** 500 passing tests (223 claude + 10 antigravity + 74 policy +
 193 intent-writer), **zero completed real worker turns**. The first milestone is one attested end-to-end worker
-turn (registered in delegation-triage's 2026-07-24 portfolio review as item C-3, parked
+turn (registered in delegate-policy's 2026-07-24 portfolio review as item C-3, parked
 pending operator-authorized spend). Until then, nothing here is a validated route.
 
-## Relationship to delegation-triage
+## Relationship to delegate-policy
 
-This repo is **Product 2** of the two-product split decided 2026-07-24 (delegation-triage,
+This repo is **Product 2** of the two-product split decided 2026-07-24 (delegate-policy,
 `docs/reviews/2026-07-24-portfolio-decomposition-fable-review.md`, decision D-3: own repo).
 
-- **delegation-triage** (Product 1) owns doctrine: routes, warrants, state, probes, epistemics.
+- **delegate-policy** (Product 1) owns doctrine: routes, warrants, state, probes, epistemics.
   It is consumed *by reading*, and it cites this repo via its WARRANTS KNOWN-REPOS prefix key.
-- **delegation-runtime** (this repo) *consumes* that doctrine as versioned data. It never
+- **delegate-runtime** (this repo) *consumes* that doctrine as versioned data. It never
   defines routes; it executes and reports against them. Delegation outcomes produced here are
-  candidate evidence for delegation-triage's probe loop, graded by that repo's rules.
+  candidate evidence for delegate-policy's probe loop, graded by that repo's rules.
 
 ## Provenance
 
-Developed 2026-07-17 → 2026-07-20 by Codex sessions working inside the delegation-triage
+Developed 2026-07-17 → 2026-07-20 by Codex sessions working inside the delegate-policy
 worktree under `adapters/codex/`, where it remained **untracked** (in no commit) until
 2026-07-24. Moved here byte-identically (rsync + `diff -rq` verified, `__pycache__`/`.DS_Store`
 excluded) and first committed in this repository. Design lineage: the cross-runtime routing
-proposal and the composable policy proposal, both in delegation-triage `docs/proposals/`.
+proposal and the composable policy proposal, both in delegate-policy `docs/proposals/`.
 
 **Layout note:** the `adapters/codex/` prefix was vestigial — preserved through the move so the
 move commit could be byte-identical and the test suites (which computed the repo root as
@@ -52,13 +52,13 @@ PYTHONPATH=intent-writer/scripts:scripts \
 ```
 
 CI (`.github/workflows/ci.yml`) runs all four; the delegate-to-claude step is the one that
-formerly sat, uncommitted, in delegation-triage's `ci.yml` (its D-6 coupling — resolved
+formerly sat, uncommitted, in delegate-policy's `ci.yml` (its D-6 coupling — resolved
 "neither" by this move).
 
 ## Charter register (operator vision, 2026-07-24 — candidates, not commitments)
 
 Recorded so design work can be held against them; none of these is authorized work until the
-first-worker-turn milestone lands and delegation-triage's decomposition schedules them.
+first-worker-turn milestone lands and delegate-policy's decomposition schedules them.
 
 1. **Multi-target delegation from any host.** A session in one harness (Codex today; others
    later) routes work across provider boundaries — Claude, Antigravity/Gemini, further
@@ -75,5 +75,5 @@ first-worker-turn milestone lands and delegation-triage's decomposition schedule
    Support projections: a 3–5 row minimal table for constrained users, fuller tables where
    the evidence exists.
 4. **Epistemic discipline inherited, not reimplemented.** Attestation, grading, flip
-   thresholds, and record formats come from delegation-triage (and the evidence-commons
+   thresholds, and record formats come from delegate-policy (and the evidence-commons
    north star's interchange-format work); this repo emits records in that format.

@@ -1,14 +1,14 @@
 # intent-writer — driver-side v2 intent/outcome record writer (B-7)
 
-**Authority:** delegation-triage crosswalk **v0.2.2** (ratified v0.2 2026-07-24, D-B3-1/D-B3-2;
+**Authority:** delegate-policy crosswalk **v0.2.2** (ratified v0.2 2026-07-24, D-B3-1/D-B3-2;
 amended v0.2.1 2026-07-26 after this module's R1 conformance review, then v0.2.2 after the
 Flash-pilot panel) —
-`delegation-triage:docs/proposals/2026-07-24-intent-outcome-record-crosswalk.md`. The seven
+`delegate-policy:docs/proposals/2026-07-24-intent-outcome-record-crosswalk.md`. The seven
 v0.2.1 areas are marked **[v0.2.1]** below and the three additive v0.2.2 changes **[v0.2.2]**;
 both syncs followed their implementing commit in the same pass.
 
 Items marked **[SC]** come from the cross-vendor (gpt-5.6-sol) code review of `b1a8646`
-(adjudication: `delegation-triage:docs/reviews/2026-07-26-sol-design-wave1-adjudication.md`,
+(adjudication: `delegate-policy:docs/reviews/2026-07-26-sol-design-wave1-adjudication.md`,
 10/10 accepted). **These are implementation hardening, not schema change** — the crosswalk
 stays at v0.2.2 and no field changed meaning. Several are the crosswalk's own rules finally
 being *enforced* (§1's "`run_id` unique within origin" was previously keyed globally). This
