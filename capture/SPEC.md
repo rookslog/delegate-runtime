@@ -1,6 +1,11 @@
 # capture — the P2 install-time passive writer (spec)
 
-**Status: SPECIFIED 2026-08-14 (unattended run, session `5f55ceae`); implementation next.**
+**Status: IMPLEMENTED + INSTALLED 2026-08-14, same run** (`hooks/spawn_capture.py`,
+`feedback.py`, `capture.py`; 5 tests; hook live in `~/.claude/settings.json` with backup —
+registers at next session start). One field deviation from the table below, found at
+build time: feedback's human-typed `--observed-model` carries `identity_source: ui-label`
+(the weakest existing tier) — a dedicated `human` member is a crosswalk vocabulary
+question, queued with the projector-rules ratification.
 Lane: passive-first P2 (ratified 2026-07-31) — close the measured passivity gap (no hook
 writes v2 records today) for an ordinary Claude Code user, plus the §6.4 micro-feedback
 affordance. Build home: this repo (D-1). The E-1/§9 gate stands: if a user's own rollup
