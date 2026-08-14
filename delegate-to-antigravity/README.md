@@ -25,8 +25,20 @@ python3 scripts/agy_delegate.py run \
 ```
 
 Use `--profile implementation-auto` only after assigning exact file ownership. It enables
-Antigravity's accept-edits mode, native sandbox, and automatic permission approval. The `review`
-profile uses plan mode and the native sandbox without auto approval.
+Antigravity's accept-edits mode and native sandbox, and runs the worker inside a **detached git
+worktree** under the run directory — the workspace itself is never written. The `review` profile
+uses plan mode and the native sandbox. Neither profile passes
+`--dangerously-skip-permissions` (removed 2026-08-14: with `--sandbox` it is not a hard
+boundary — upstream antigravity-cli issue #36); permission handling is Antigravity's own
+policy (`~/.gemini/antigravity-cli/settings.json`).
+
+Both profiles run with `--output-format stream-json` and `--disable-slash-commands`. The stderr
+status line (and the append-only `jobs.jsonl` ledger beside the state root) carries
+`conversation_id`, `provider_status`, `total_tokens`, a defensive `permission_suspect` count,
+and — for implementation runs — the worktree path plus `changed_files` measured by
+`git status --porcelain`, never taken from the worker's own report. An unchanged worktree is
+pruned; a changed one is left in place for the caller to review, land, and then
+`git worktree remove`.
 
 Run `python3 scripts/agy_delegate.py run --help` for optional timeout, state-root, and binary
 bindings.

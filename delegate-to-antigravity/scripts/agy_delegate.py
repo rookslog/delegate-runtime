@@ -44,12 +44,20 @@ def build_run_argv(
     if profile == "review":
         argv.extend(["--mode", "plan", "--sandbox"])
     elif profile == "implementation-auto":
-        argv.extend(
-            ["--mode", "accept-edits", "--sandbox", "--dangerously-skip-permissions"]
-        )
+        # --dangerously-skip-permissions removed 2026-08-14: with --sandbox it is not a
+        # hard boundary (upstream antigravity-cli issue #36 — bypassSandbox requests get
+        # auto-approved). The write boundary is the detached worktree this adapter runs
+        # the worker in; permission handling stays with Antigravity's own policy.
+        argv.extend(["--mode", "accept-edits", "--sandbox"])
     else:  # argparse validates profiles; keep this helper safe to call directly.
         raise DelegateError(CONFIG_ERROR, "unsupported profile")
-    return [*argv, "--log-file", str(log_file), "-p", prompt]
+    return [
+        *argv,
+        "--output-format", "stream-json",
+        "--disable-slash-commands",
+        "--log-file", str(log_file),
+        "-p", prompt,
+    ]
 
 
 def state_tree_size(root: Path) -> int:
@@ -156,10 +164,96 @@ def ensure_listed_model(agy_bin: str, model: str) -> None:
         raise DelegateError(MODEL_ERROR, "requested model is not listed by agy")
 
 
-def emit_status(profile: str, model: str, exit_value: int | str, run_dir: Path) -> None:
+def emit_status(status: dict[str, object]) -> None:
     # Deliberately omit prompt and provider output from this status surface.
-    status = {"profile": profile, "model": model, "exit": exit_value, "run_dir": str(run_dir)}
     print(json.dumps(status, separators=(",", ":"), ensure_ascii=False), file=sys.stderr)
+
+
+def append_ledger(state_root: Path, status: dict[str, object]) -> None:
+    row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **status}
+    descriptor = os.open(
+        state_root / "jobs.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600
+    )
+    with os.fdopen(descriptor, "a", encoding="utf-8") as stream:
+        stream.write(json.dumps(row, separators=(",", ":"), ensure_ascii=False) + "\n")
+
+
+def git_worktree(workspace: Path, run_dir: Path) -> Path:
+    probe = subprocess.run(
+        ["git", "-C", str(workspace), "rev-parse", "--git-dir"],
+        shell=False, check=False, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    if probe.returncode != 0:
+        raise DelegateError(CONFIG_ERROR, "implementation workspace must be a git repository")
+    worktree = run_dir / "worktree"
+    made = subprocess.run(
+        ["git", "-C", str(workspace), "worktree", "add", "--detach", str(worktree), "HEAD"],
+        shell=False, check=False, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    if made.returncode != 0:
+        raise DelegateError(PROVIDER_ERROR, "could not create the delegation worktree")
+    return worktree
+
+
+def worktree_changes(worktree: Path) -> list[str]:
+    listing = subprocess.run(
+        ["git", "-C", str(worktree), "status", "--porcelain"],
+        shell=False, check=False, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+    return sorted(
+        line[3:].strip()
+        for line in listing.stdout.decode("utf-8", errors="replace").splitlines()
+        if line.strip()
+    )
+
+
+def prune_worktree(workspace: Path, worktree: Path) -> None:
+    subprocess.run(
+        ["git", "-C", str(workspace), "worktree", "remove", "--force", str(worktree)],
+        shell=False, check=False, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
+def parse_stream(stdout_log: Path) -> dict[str, object]:
+    """Extract telemetry from a stream-json capture; tolerate any non-JSON noise.
+
+    Event shape observed live 2026-08-14 (agy 1.1.13): init / step_update / result,
+    result carrying conversation_id, status, and usage.total_tokens. Permission-denial
+    events were NOT observed; the marker scan below is defensive and Unchecked against
+    a real denial.
+    """
+    telemetry: dict[str, object] = {
+        "conversation_id": None, "provider_status": None,
+        "total_tokens": None, "permission_suspect": 0,
+    }
+    try:
+        lines = stdout_log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return telemetry
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("event")
+        if kind == "result":
+            result = event.get("result") or {}
+            telemetry["conversation_id"] = result.get("conversation_id")
+            telemetry["provider_status"] = result.get("status")
+            telemetry["total_tokens"] = (result.get("usage") or {}).get("total_tokens")
+        elif kind != "init":  # init lists permission tools; never a denial
+            lowered = line.lower()
+            if "permission" in lowered and any(
+                marker in lowered for marker in ("denied", "refused", "not allowed")
+            ):
+                telemetry["permission_suspect"] = int(telemetry["permission_suspect"]) + 1
+    return telemetry
 
 
 def terminate(process: subprocess.Popen[bytes]) -> None:
@@ -247,15 +341,30 @@ def command_run(args: argparse.Namespace) -> int:
         pass
     stdout_log = run_dir / "stdout.log"
     stderr_log = run_dir / "stderr.log"
+    worktree = (
+        git_worktree(workspace, run_dir) if args.profile == "implementation-auto" else None
+    )
     argv = build_run_argv(args.agy_bin, args.profile, model, provider_log, prompt)
     exit_value, stopped = run_provider(
-        argv, workspace, state_root, stdout_log, stderr_log, args.timeout
+        argv, worktree if worktree is not None else workspace,
+        state_root, stdout_log, stderr_log, args.timeout,
     )
     try:
         sys.stdout.write(stdout_log.read_text(encoding="utf-8", errors="replace"))
     except OSError:
         pass
-    emit_status(args.profile, model, exit_value, run_dir)
+    status: dict[str, object] = {
+        "profile": args.profile, "model": model, "exit": exit_value,
+        "run_dir": str(run_dir), **parse_stream(stdout_log),
+    }
+    if worktree is not None:
+        changed = worktree_changes(worktree)
+        if not changed:
+            prune_worktree(workspace, worktree)
+        status["worktree"] = str(worktree)
+        status["changed_files"] = changed
+    emit_status(status)
+    append_ledger(state_root, status)
     return 0 if not stopped and exit_value == 0 else PROVIDER_ERROR
 
 

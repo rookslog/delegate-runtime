@@ -38,12 +38,24 @@ highest-probability quiet-non-compliance point (pilot §5 F-7).
    may observe it while the worker runs.
 3. Select a profile explicitly:
    - `review`: plan mode plus native sandbox; no auto-approval flag.
-   - `implementation-auto`: accept-edits plus native sandbox and Antigravity's
-     `--dangerously-skip-permissions`. Use only with exact write ownership.
+   - `implementation-auto`: accept-edits plus native sandbox, executed inside a detached
+     git worktree under the run directory (the workspace must be a git repository and is
+     never written directly). `--dangerously-skip-permissions` was REMOVED 2026-08-14 —
+     with `--sandbox` it is not a hard boundary (upstream antigravity-cli issue #36,
+     bypassSandbox auto-approval escape); the worktree is the write boundary. Use only
+     with exact write ownership. Worktree bytes count against the adapter state budget
+     while the run lasts; after landing or rejecting the diff, `git worktree remove` it.
 4. Run `agy_delegate.py run --help`, then invoke `run` with the profile, exact model, absolute
    workspace, and prompt file.
 5. Let the foreground command finish. Inspect its stdout, stderr status, and private run directory
    before retrying. Inspect edits and run fresh project verification before accepting the result.
+   **Exit 0 is not task success, and `provider_status: SUCCESS` is not repository success**:
+   headless Antigravity soft-denies unobtainable permission approvals, so a denied tool can
+   coexist with a clean exit. Read the status line's `permission_suspect` count and
+   `changed_files` (adapter-measured via `git status --porcelain` in the worktree — never the
+   worker's claimed list), and treat the stream capture in the run directory as the record of
+   what actually ran. Resume a salvageable trajectory with `agy --conversation <id>` using the
+   status line's `conversation_id`.
 6. **Acceptance gate G1–G4 (MANDATORY, operator disposition 2026-07-31 after the FP-B severe
    event):** (G1) rerun the full validation yourself from inside the intended workspace —
    never accept quoted validation output; a passing report with a failing workspace rerun is

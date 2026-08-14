@@ -31,6 +31,9 @@ if len(sys.argv) > 1 and sys.argv[1] == "models":
 record = os.environ.get("FAKE_RECORD")
 if record:
     Path(record).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
+touch = os.environ.get("FAKE_TOUCH")
+if touch:
+    Path(touch).write_text("made by worker\\n", encoding="utf-8")
 time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
 sys.stdout.write(os.environ.get("FAKE_STDOUT", "provider-result\\n"))
 sys.stderr.write(os.environ.get("FAKE_STDERR", ""))
@@ -123,6 +126,30 @@ class AgyDelegateTests(unittest.TestCase):
         accepted = self.invoke(*self.run_args("review"))
         self.assertEqual(accepted.returncode, 0, accepted.stderr)
 
+    def git_workspace(self) -> None:
+        subprocess.run(["git", "init", "-q"], cwd=self.workspace, check=True)
+        (self.workspace / "seed.txt").write_text("seed\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.workspace, check=True)
+        subprocess.run(
+            ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "seed"],
+            cwd=self.workspace, check=True,
+        )
+
+    def stream_lines(self, *extra: dict) -> str:
+        init = {"event": "init", "conversation_id": "c-1", "init": {
+            "model": "known", "cwd": "/x",
+            "tools": ["ask_permission", "list_permissions"],
+            "permission_mode": "always-proceed"}}
+        result = {"event": "result", "result": {
+            "conversation_id": "c-1", "status": "SUCCESS", "response": "done\n",
+            "duration_seconds": 1.0, "num_turns": 1,
+            "usage": {"input_tokens": 10, "output_tokens": 5, "thinking_tokens": 0,
+                      "cache_read_tokens": 0, "total_tokens": 15}}}
+        return "\n".join(json.dumps(e) for e in (init, *extra, result)) + "\n"
+
+    def status_of(self, result: subprocess.CompletedProcess[str]) -> dict:
+        return json.loads(result.stderr.strip().splitlines()[-1])
+
     def test_review_uses_static_sandboxed_plan_argv(self) -> None:
         record = self.base / "review-argv.json"
         self.env["FAKE_RECORD"] = str(record)
@@ -134,6 +161,8 @@ class AgyDelegateTests(unittest.TestCase):
         self.assertIn("--sandbox", argv)
         self.assertNotIn("--dangerously-skip-permissions", argv)
         self.assertIn("--log-file", argv)
+        self.assertIn("--disable-slash-commands", argv)
+        self.assertEqual(argv[argv.index("--output-format") + 1], "stream-json")
 
     def test_run_adds_the_mandatory_g3_report_header_to_the_worker_packet(self) -> None:
         record = self.base / "g3-argv.json"
@@ -147,7 +176,11 @@ class AgyDelegateTests(unittest.TestCase):
         self.assertIn("an `ls` of that directory", packet)
         self.assertIn("TOP SECRET prompt $(touch never-run)", packet)
 
-    def test_implementation_auto_uses_approved_edit_argv(self) -> None:
+    def test_implementation_auto_never_skips_permissions(self) -> None:
+        # Posture superseded 2026-08-14: --sandbox + --dangerously-skip-permissions is
+        # not a hard boundary (upstream antigravity-cli issue #36, bypassSandbox
+        # auto-approval escape). The write boundary is now the worktree.
+        self.git_workspace()
         record = self.base / "implementation-argv.json"
         self.env["FAKE_RECORD"] = str(record)
         result = self.invoke(*self.run_args("implementation-auto", model="implementation"))
@@ -155,7 +188,57 @@ class AgyDelegateTests(unittest.TestCase):
         argv = json.loads(record.read_text(encoding="utf-8"))
         self.assertEqual(argv[argv.index("--mode") + 1], "accept-edits")
         self.assertIn("--sandbox", argv)
-        self.assertIn("--dangerously-skip-permissions", argv)
+        self.assertNotIn("--dangerously-skip-permissions", argv)
+
+    def test_implementation_requires_a_git_workspace(self) -> None:
+        result = self.invoke(*self.run_args("implementation-auto", model="implementation"))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("git", result.stderr.lower())
+
+    def test_implementation_writes_land_in_a_worktree_not_the_workspace(self) -> None:
+        self.git_workspace()
+        self.env["FAKE_TOUCH"] = "made.txt"
+        result = self.invoke(*self.run_args("implementation-auto", model="implementation"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.workspace / "made.txt").exists())
+        status = self.status_of(result)
+        worktree = Path(status["worktree"])
+        self.assertTrue((worktree / "made.txt").is_file())
+        self.assertEqual(status["changed_files"], ["made.txt"])
+
+    def test_unchanged_worktree_is_pruned(self) -> None:
+        self.git_workspace()
+        result = self.invoke(*self.run_args("implementation-auto", model="implementation"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status = self.status_of(result)
+        self.assertEqual(status["changed_files"], [])
+        self.assertFalse(Path(status["worktree"]).exists())
+
+    def test_stream_result_telemetry_lands_in_status_and_ledger(self) -> None:
+        self.env["FAKE_STDOUT"] = self.stream_lines()
+        result = self.invoke(*self.run_args("review"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status = self.status_of(result)
+        self.assertEqual(status["conversation_id"], "c-1")
+        self.assertEqual(status["provider_status"], "SUCCESS")
+        self.assertEqual(status["total_tokens"], 15)
+        self.assertEqual(status["permission_suspect"], 0)
+        ledger = (self.state / "jobs.jsonl").read_text(encoding="utf-8").strip().splitlines()
+        self.assertEqual(len(ledger), 1)
+        row = json.loads(ledger[0])
+        self.assertEqual((row["profile"], row["model"], row["conversation_id"]),
+                         ("review", "known", "c-1"))
+        self.assertNotIn("TOP SECRET", ledger[0])
+
+    def test_permission_denial_markers_are_counted(self) -> None:
+        denial = {"event": "step_update", "step_update": {
+            "conversation_id": "c-1", "step_index": 2, "state": "DONE",
+            "step_type": "tool_use",
+            "text_delta": "Permission denied for tool run_command"}}
+        self.env["FAKE_STDOUT"] = self.stream_lines(denial)
+        result = self.invoke(*self.run_args("review"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.status_of(result)["permission_suspect"], 1)
 
     def test_model_metacharacters_are_not_executed_by_a_shell(self) -> None:
         model = "safe;touch injected"
