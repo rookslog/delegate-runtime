@@ -881,6 +881,104 @@ class RollupTests(StoreTestCase):
         self.assertEqual(report["proposals"], [])
 
 
+class ProjectedTierTests(StoreTestCase):
+    """Tier pairing (crosswalk §4/§4a) + the S3→v2 projector."""
+
+    def projected_intent(self, run_id="run-1", **overrides):
+        record = complete(
+            intent(run_id=run_id),
+            attestation="self-reported",
+            projection="projected-v1",
+        )
+        del record["harness_contract"]
+        del record["surface"]
+        record.update(overrides)
+        return record
+
+    def test_tier_pairing_rejects_a_native_line_claiming_self_reported(self):
+        with self.assertRaisesRegex(RecordError, "attestation"):
+            validate_record(complete(intent(), attestation="self-reported"))
+
+    def test_tier_pairing_rejects_a_projected_line_claiming_driver_attested(self):
+        with self.assertRaisesRegex(RecordError, "attestation"):
+            validate_record(self.projected_intent(attestation="driver-attested"))
+
+    def test_projected_intent_may_omit_surface_and_harness_contract(self):
+        validated = validate_record(self.projected_intent())
+        self.assertEqual(validated["projection"], "projected-v1")
+
+    def test_native_intent_still_requires_surface_and_harness_contract(self):
+        record = complete(intent())
+        del record["surface"]
+        with self.assertRaisesRegex(RecordError, "surface"):
+            validate_record(record)
+
+    def test_rollup_withholds_projected_cells_at_any_count(self):
+        import s3_projector
+
+        source = Path(self.temp.name) / "events.jsonl"
+        lines = []
+        for n in range(4):
+            lines.append({"event_type": "route_planned", "event_id": f"i-{n}",
+                          "ts": f"2026-08-01T0{n}:00:00Z", "run_id": f"r{n}",
+                          "task_class": "review", "requested_model": "terra",
+                          "requested_effort": "high", "schema_version": 1})
+            lines.append({"event_type": "disposition", "event_id": f"o-{n}",
+                          "ts": f"2026-08-01T0{n}:30:00Z", "run_id": f"r{n}",
+                          "disposition": "accept", "rework_count": 0, "schema_version": 1})
+        source.write_text("".join(json.dumps(l) + "\n" for l in lines), encoding="utf-8")
+        out = Path(self.temp.name) / "projected"
+        code = s3_projector.main(["--source", str(source), "--out", str(out)])
+        self.assertEqual(code, 0)
+        report = rollup(out)
+        cell = report["cells"][0]
+        self.assertEqual(cell["resolved"], 4)  # above the flip floor…
+        self.assertFalse(cell["decision_grade"])  # …but below the attestation floor
+        self.assertIn("attestation floor", cell["withheld"])
+        self.assertEqual(report["proposals"], [])
+
+    def test_projector_maps_3a_rows_and_observed_model_rule(self):
+        import s3_projector
+
+        source = Path(self.temp.name) / "events.jsonl"
+        lines = [
+            {"event_type": "route_planned", "event_id": "i-1", "ts": "2026-08-01T00:00:00Z",
+             "run_id": "r1", "task_class": "review", "requested_model": "terra",
+             "requested_effort": "ultra", "schema_version": 1},
+            {"event_type": "disposition", "event_id": "o-1", "ts": "2026-08-01T01:00:00Z",
+             "run_id": "r1", "disposition": "revise", "schema_version": 1},
+            {"event_type": "disposition", "event_id": "o-2", "ts": "2026-08-01T02:00:00Z",
+             "run_id": "r1", "disposition": "accept-with-root-revision", "schema_version": 1},
+            {"event_type": "disposition", "event_id": "o-3", "ts": "2026-08-01T03:00:00Z",
+             "run_id": "missing", "disposition": "accept", "schema_version": 1},
+        ]
+        source.write_text("".join(json.dumps(l) + "\n" for l in lines), encoding="utf-8")
+        records, report = s3_projector.project(source, "s3-test")
+        intents = [r for r in records if r["kind"] == "intent"]
+        outcomes = [r for r in records if r["kind"] == "outcome"]
+        self.assertEqual(intents[0]["requested_effort"], "unknown")  # ultra degraded, stated
+        self.assertEqual(report["losses"]["effort_degraded"], {"ultra": 1})
+        interim, terminal = outcomes
+        self.assertEqual((interim["disposition"], interim["terminal"], interim["rework_actor"]),
+                         ("accepted-after-rework", False, "unknown"))
+        self.assertEqual((terminal["disposition"], terminal["terminal"], terminal["rework_actor"]),
+                         ("accepted-after-rework", True, "root"))
+        self.assertEqual(terminal["observed_model"], {"id": "unknown"})  # F1 projector rule
+        self.assertEqual(report["losses"]["unjoined_outcome"], {"missing": 1})
+
+    def test_projector_is_deterministic(self):
+        import s3_projector
+
+        source = Path(self.temp.name) / "events.jsonl"
+        source.write_text(json.dumps(
+            {"event_type": "route_planned", "event_id": "i-1", "ts": "2026-08-01T00:00:00Z",
+             "run_id": "r1", "task_class": "review", "requested_model": "terra",
+             "requested_effort": "high", "schema_version": 1}) + "\n", encoding="utf-8")
+        first, _ = s3_projector.project(source, "s3-test")
+        second, _ = s3_projector.project(source, "s3-test")
+        self.assertEqual(first, second)  # event_ids minted from source ids, ts carried
+
+
 class CliTests(StoreTestCase):
     INTENT_ARGV = (
         "record-intent",

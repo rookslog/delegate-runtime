@@ -226,7 +226,17 @@ outcomes count as open, never as results. **Fail-loud gate:** a cell below the f
 (default 3 resolved; `--floor` ≥ 1 enforced) reports counts but `decision_grade: false` +
 a `withheld` reason; cells at/above the floor are surfaced in `proposals` — evidence only,
 this command never writes a route anywhere. Read-only, deterministic output (sorted cells,
-sorted keys).
+sorted keys). **Decision grade additionally requires every contributing record
+driver-attested** — projected/self-reported evidence informs but never clears the gate.
+
+`scripts/s3_projector.py` (added 2026-08-14): projects the S3 ledger into a SEPARATE
+derived store (`--out`, regenerated whole, deterministic event ids) as `projected-v1` /
+`self-reported` records — §3a disposition mapping, F1 observed_model rule (literal
+`unknown` binding, identity_source omitted), harness_contract omitted (crosswalk marks it
+v2-only), surface omitted (FILED intent-side projector rule, delegate-policy 2026-08-14 —
+not yet ratified; safe because the attestation floor already withholds all projected
+evidence), every loss counted in the emitted report, never silent. Validator: tier pairing
+enforced (native ⇒ driver-attested; projected-v1 ⇒ self-reported).
 
 ## Layout + tests (match repo conventions)
 

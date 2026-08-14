@@ -21,6 +21,21 @@ import time
 V = "2"
 ATTESTATION = "driver-attested"
 PROJECTION = "native"
+# Projected tier (crosswalk §4/§4a, 2026-08-14): the S3→v2 projector emits
+# projected-v1 records whose content was self-reported at the source. The tiers
+# are BOUND pairwise — a native line claiming self-reported (or vice versa) is a
+# tier smuggle and is rejected. Native WRITES stay driver-attested only; the
+# projected pair exists for derived stores the read layer (rollup) consumes.
+TIER_PAIRING = {"native": ATTESTATION, "projected-v1": "self-reported"}
+ATTESTATIONS = frozenset(TIER_PAIRING.values())
+PROJECTIONS = frozenset(TIER_PAIRING)
+# Crosswalk §2 marks harness_contract "✓ (v2-only)" — a projected record has no
+# in-force contract to hash. surface omission for projected S3 records is the
+# FILED (not yet ratified) projector rule: S3's surface column is ∅ and claiming
+# one would be an inference stated as fact; see the 2026-08-14 projector-rules
+# proposal in delegate-policy. Projected evidence stays below the attestation
+# floor in rollup either way, so nothing decision-grade rides this rule.
+PROJECTED_INTENT_NOT_REQUIRED = frozenset({"harness_contract", "surface"})
 KINDS = ("intent", "outcome", "rekey")
 EFFORTS = frozenset(
     {
@@ -537,11 +552,17 @@ UNOBSERVABLE_DISPOSITIONS = frozenset({"error", "blocked", "interrupted", "aband
 def _check_observed_model(value: object) -> None:
     if value is None:
         return
-    model = _check_object(
-        value, "observed_model", ("id", "identity_source"), ("raw",)
-    )
-    _check_binding(model["id"], "observed_model.id")
-    _check_enum(model["identity_source"], "observed_model.identity_source", IDENTITY_SOURCES)
+    # identity_source is structurally optional here; _check_outcome_cross_field
+    # requires it on NATIVE records. Projected-v1 records omit it by the ratified
+    # v0.2.4 F1 rule (S3 None → the literal binding "unknown", source omitted).
+    model = _check_object(value, "observed_model", ("id",), ("identity_source", "raw"))
+    # "unknown" is a legal literal binding by the ratified v0.2.4 F1 projector rule
+    # (S3 None/"unknown" → literal, never null) — same literal-precedent as
+    # router_model's HUMAN_ROUTER.
+    if model["id"] != "unknown":
+        _check_binding(model["id"], "observed_model.id")
+    if "identity_source" in model:
+        _check_enum(model["identity_source"], "observed_model.identity_source", IDENTITY_SOURCES)
     if "raw" in model:
         _check_text(model["raw"], "observed_model.raw", maxlen=128)
 
@@ -595,8 +616,8 @@ FIELD_CHECKS = {
     "origin": lambda value: _check_code(value, "origin"),
     "run_id": lambda value: _check_code(value, "run_id"),
     "session_id": lambda value: _check_code(value, "session_id"),
-    "attestation": lambda value: _check_literal(value, "attestation", ATTESTATION),
-    "projection": lambda value: _check_literal(value, "projection", PROJECTION),
+    "attestation": lambda value: _check_enum(value, "attestation", ATTESTATIONS),
+    "projection": lambda value: _check_enum(value, "projection", PROJECTIONS),
     "spawn_ordinal": lambda value: _check_int(value, "spawn_ordinal"),
     "task_class": _check_task_class,
     "requested_model": _check_requested_model,
@@ -676,6 +697,16 @@ def _check_outcome_cross_field(raw: dict[str, object]) -> None:
             f"observed_model may be null only when disposition is one of "
             f"{sorted(UNOBSERVABLE_DISPOSITIONS)}, not {disposition!r}"
         )
+    observed = raw.get("observed_model")
+    if (
+        isinstance(observed, dict)
+        and "identity_source" not in observed
+        and raw.get("projection", PROJECTION) == PROJECTION
+    ):
+        raise RecordError(
+            "observed_model.identity_source is required on native records "
+            "(only the projected-v1 tier may omit it, per the v0.2.4 F1 rule)"
+        )
     for field, expected in DISPOSITION_PAIRINGS.get(disposition, {}).items():
         if field in raw and raw[field] != expected:
             raise RecordError(
@@ -694,7 +725,17 @@ def validate_record(raw: object) -> dict[str, object]:
     unknown = set(raw) - ALLOWED[kind]
     if unknown:
         raise RecordError(f"unknown fields rejected: {sorted(unknown)}")
-    missing = REQUIRED[kind] - set(raw)
+    required = REQUIRED[kind]
+    projection = raw.get("projection", PROJECTION)
+    if kind in ("intent", "outcome"):
+        expected_attestation = TIER_PAIRING.get(projection)
+        if expected_attestation is not None and raw.get("attestation") != expected_attestation:
+            raise RecordError(
+                f"attestation must be {expected_attestation!r} when projection is {projection!r}"
+            )
+        if kind == "intent" and projection == "projected-v1":
+            required = required - PROJECTED_INTENT_NOT_REQUIRED
+    missing = required - set(raw)
     if missing:
         raise RecordError(f"missing required fields: {sorted(missing)}")
     for field, value in raw.items():
@@ -1164,17 +1205,26 @@ def rollup(home: Path, floor: int = FLIP_FLOOR_DEFAULT) -> dict[str, object]:
         label = task_class.get("class") or task_class.get("class_free")
         requested_model = record.get("requested_model")
         model_id = requested_model["id"] if isinstance(requested_model, dict) else "session-inherited"
-        cell_key = (str(label), str(model_id), str(record["requested_effort"]), str(record["surface"]))
+        # Projected-v1 intents may omit surface (S3 records none); cell it honestly
+        # as unrecorded rather than guessing a member of the closed enum.
+        cell_key = (
+            str(label),
+            str(model_id),
+            str(record["requested_effort"]),
+            str(record.get("surface", "unrecorded")),
+        )
         cell = cells.setdefault(
             cell_key,
-            {"runs": 0, "resolved": 0, "open": 0, "dispositions": Counter(), "rework_actors": Counter()},
+            {"runs": 0, "resolved": 0, "open": 0, "dispositions": Counter(), "rework_actors": Counter(), "attestations": set()},
         )
         cell["runs"] += 1
+        cell["attestations"].add(str(record.get("attestation", "")))
         terminal = terminal_by_run.get(key)
         if terminal is None:
             cell["open"] += 1  # interim (non-terminal) outcomes are not results
         else:
             cell["resolved"] += 1
+            cell["attestations"].add(str(terminal.get("attestation", "")))
             disposition = str(terminal["disposition"])
             cell["dispositions"][disposition] += 1
             # Explicit field first; otherwise the §3a pairing BINDS the value for this
@@ -1200,8 +1250,14 @@ def rollup(home: Path, floor: int = FLIP_FLOOR_DEFAULT) -> dict[str, object]:
             "open": cell["open"],
             "dispositions": dict(cell["dispositions"]),
             "rework_actors": dict(cell["rework_actors"]),
-            "decision_grade": cell["resolved"] >= floor,
+            "attestations": sorted(cell["attestations"]),
         }
+        # Attestation floor: decision grade needs the flip-floor count AND every
+        # contributing record driver-attested. Projected/self-reported evidence
+        # (e.g. the S3 projection) informs, but never clears the gate by itself.
+        at_floor = cell["resolved"] >= floor
+        attested = cell["attestations"] == {ATTESTATION}
+        entry["decision_grade"] = at_floor and attested
         if entry["decision_grade"]:
             proposals.append(
                 {
@@ -1215,9 +1271,12 @@ def rollup(home: Path, floor: int = FLIP_FLOOR_DEFAULT) -> dict[str, object]:
                 }
             )
         else:
-            entry["withheld"] = (
-                f"below flip floor: resolved {cell['resolved']} < {floor}"
-            )
+            reasons = []
+            if not at_floor:
+                reasons.append(f"below flip floor: resolved {cell['resolved']} < {floor}")
+            if not attested:
+                reasons.append("below attestation floor: not all records driver-attested")
+            entry["withheld"] = "; ".join(reasons)
         out_cells.append(entry)
 
     return {
