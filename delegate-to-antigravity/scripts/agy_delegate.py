@@ -22,6 +22,10 @@ PROMPT_LIMIT_BYTES = 64 * 1024
 STOP_BYTES = 192 * 1024 * 1024
 MAX_STATE_BYTES = 240 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 900
+G3_PACKET_REQUIREMENT = (
+    "\n\nG3 ACCEPTANCE GATE: Your final report must open with the resolved working "
+    "directory (`pwd -P`) and an `ls` of that directory."
+)
 
 
 class DelegateError(Exception):

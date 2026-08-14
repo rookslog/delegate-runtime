@@ -135,6 +135,18 @@ class AgyDelegateTests(unittest.TestCase):
         self.assertNotIn("--dangerously-skip-permissions", argv)
         self.assertIn("--log-file", argv)
 
+    def test_run_adds_the_mandatory_g3_report_header_to_the_worker_packet(self) -> None:
+        record = self.base / "g3-argv.json"
+        self.env["FAKE_RECORD"] = str(record)
+        result = self.invoke(*self.run_args("review"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = json.loads(record.read_text(encoding="utf-8"))
+        packet = argv[argv.index("-p") + 1]
+        self.assertIn("G3 ACCEPTANCE GATE", packet)
+        self.assertIn("resolved working directory (`pwd -P`)", packet)
+        self.assertIn("an `ls` of that directory", packet)
+        self.assertIn("TOP SECRET prompt $(touch never-run)", packet)
+
     def test_implementation_auto_uses_approved_edit_argv(self) -> None:
         record = self.base / "implementation-argv.json"
         self.env["FAKE_RECORD"] = str(record)

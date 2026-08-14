@@ -2,7 +2,8 @@
 
 This manual adapter lets Codex run one bounded Gemini worker through the already-installed `agy`
 CLI. It is a temporary bridge to the deferred provider-neutral router, not a certified isolation
-boundary.
+boundary. (Caller scope widened 2026-07-27, operator-ratified: Claude Code sessions may also
+invoke it for the Flash placement pilot — see SKILL.md `Status:`.)
 
 ## Use it
 
