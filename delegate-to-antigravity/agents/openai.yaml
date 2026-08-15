@@ -1,0 +1,4 @@
+interface:
+  display_name: "Delegate to Antigravity"
+  short_description: "Run bounded Gemini Flash workers from Codex"
+  default_prompt: "Use $delegate-to-antigravity to delegate this bounded task to Gemini Flash."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Delegate to Claude"
+  short_description: "Run managed Claude workers with read-only review support"
+  default_prompt: "Use $delegate-to-claude to delegate this bounded task to an appropriate Claude agent."
