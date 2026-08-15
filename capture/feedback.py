@@ -67,10 +67,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             record["observed_model"] = {
                 "id": normalize_model(args.observed_model, load_aliases(home)),
-                # A human-typed assertion carries the weakest existing tier; a
-                # dedicated "human" member would be a crosswalk vocabulary
-                # amendment (operator's), noted in the projector-rules proposal.
-                "identity_source": "ui-label",
+                # "human" ratified 2026-08-15 with the projector intent-rules
+                # proposal: a person typed this id.
+                "identity_source": "human",
                 "raw": args.observed_model,
             }
         except RecordError as exc:

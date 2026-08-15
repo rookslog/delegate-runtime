@@ -93,6 +93,8 @@ class CaptureTests(unittest.TestCase):
         terminal = [r for r in self.records() if r.get("terminal") is True]
         self.assertEqual(len(terminal), 1)
         self.assertEqual(terminal[0]["disposition"], "accepted")
+        # "human" member ratified 2026-08-15: a person typed the model id.
+        self.assertEqual(terminal[0]["observed_model"]["identity_source"], "human")
         # local-only note: file exists, record carries no note text anywhere
         note = self.home / "notes" / "toolu_abc123.md"
         self.assertEqual(note.read_text(), "clean run\n")

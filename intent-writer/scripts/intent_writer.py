@@ -66,7 +66,9 @@ DISPOSITIONS = frozenset(
     }
 )
 REWORK_ACTORS = frozenset({"root", "delegate", "none", "unknown"})
-IDENTITY_SOURCES = frozenset({"transcript", "api", "ui-label"})
+IDENTITY_SOURCES = frozenset({"transcript", "api", "ui-label", "human"})
+# "human" minted 2026-08-15 (ratified with the projector intent-rules proposal):
+# a person typed the model id — e.g. feedback.py close — distinct from reading a UI label.
 TOOL_PROFILES = frozenset({"ro", "rw"})
 VENDORS = ("anthropic", "openai", "google", "other")
 FREE_SLOT = "other"
@@ -109,6 +111,31 @@ SEED_MODEL_ALIASES = {
     "terra": "openai:gpt-5.6-terra",
     "gpt-5.6-terra": "openai:gpt-5.6-terra",
     "gpt-5-6-terra": "openai:gpt-5.6-terra",
+    # Extension ratified 2026-08-15 (projector intent-rules proposal, enact (c)):
+    # the measured S3 drift. Version-ambiguous bare names (opus, sonnet,
+    # claude-opus) deliberately stay unresolved.
+    "sol": "openai:gpt-5.6-sol",
+    "gpt-5.6-sol": "openai:gpt-5.6-sol",
+    "gpt-5-6-sol": "openai:gpt-5.6-sol",
+    "luna": "openai:gpt-5.6-luna",
+    "gpt-5.6-luna": "openai:gpt-5.6-luna",
+    "gpt-5-6-luna": "openai:gpt-5.6-luna",
+    "fable": "anthropic:claude-fable-5",
+    "claude-fable-5": "anthropic:claude-fable-5",
+    "claude-opus-5": "anthropic:claude-opus-5",
+    "opus-5": "anthropic:claude-opus-5",
+    "claude-sonnet-5": "anthropic:claude-sonnet-5",
+    "sonnet-5": "anthropic:claude-sonnet-5",
+    "claude-haiku-4-5": "anthropic:claude-haiku-4-5",
+    "gemini-3.7-flash-high": "google:gemini-3.7-flash-high",
+    "gemini-3.7-flash-medium": "google:gemini-3.7-flash-medium",
+    "gemini-3.7-flash-low": "google:gemini-3.7-flash-low",
+    "gemini-3.6-flash-high": "google:gemini-3.6-flash-high",
+    "gemini-3.6-flash-medium": "google:gemini-3.6-flash-medium",
+    "google-gemini-3-6-flash-high": "google:gemini-3.6-flash-high",
+    "gemini-3-6-flash-high": "google:gemini-3.6-flash-high",
+    "gemini-3-7-flash-high": "google:gemini-3.7-flash-high",
+    "gemini-3-7-flash-medium": "google:gemini-3.7-flash-medium",
 }
 ALIAS_FILE = "model-aliases.json"
 STORE_PREFIX = "intents-"
