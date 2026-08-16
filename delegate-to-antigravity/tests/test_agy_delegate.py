@@ -98,6 +98,13 @@ class AgyDelegateTests(unittest.TestCase):
             str(self.state),
             "--agy-bin",
             str(self.agy),
+            # Off by default HERE, on by default in production. Indexing shells out to
+            # a real graph binary, and these cases assert argv shape, pruning and
+            # telemetry — none of which is about the graph. Leaving it on made two of
+            # them hang past the 5 s harness timeout against a fake agy, which is a
+            # slow external dependency masquerading as a failure. The graph path has
+            # its own cases below, which turn it back on against a stub.
+            "--no-graph-index",
         ]
         for name, value in extra.items():
             args.extend([f"--{name.replace('_', '-')}", value])
@@ -249,6 +256,108 @@ class AgyDelegateTests(unittest.TestCase):
         status = self.status_of(result)
         self.assertEqual(status["changed_files"], [])
         self.assertFalse(Path(status["worktree"]).exists())
+
+    def fake_graph_bin(self, exit_code: int = 0) -> Path:
+        """A stub graph binary that records its argv. Never the real indexer.
+
+        The point of these cases is the ADAPTER's behaviour — that it indexes the tree
+        the worker actually edits, tells the worker the project name, and survives the
+        binary being absent or broken. Shelling out to the real indexer would measure
+        codebase-memory-mcp instead, slowly.
+        """
+        path = self.base / f"fake-graph-{exit_code}"
+        record = self.base / "graph-argv.json"
+        path.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            f"open({str(record)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+            f"raise SystemExit({exit_code})\n",
+            encoding="utf-8",
+        )
+        path.chmod(0o755)
+        self.env["DELEGATE_GRAPH_BIN"] = str(path)
+        return record
+
+    def graph_run_args(self, **extra: str) -> list[str]:
+        args = self.run_args("implementation-auto", model="implementation", **extra)
+        args.remove("--no-graph-index")
+        return args
+
+    def test_graph_index_targets_the_worktree_not_the_workspace(self) -> None:
+        # The defect this closes: the worktree path carries a per-run UUID, so a project
+        # the CALLER indexed at --workspace is rooted in a different tree than the one
+        # the worker edits. Measured 2026-08-16, conversation 1bf333b7.
+        self.git_workspace()
+        record = self.fake_graph_bin()
+        self.env["FAKE_RECORD"] = str(self.base / "agy-argv.json")
+        self.env["FAKE_TOUCH"] = "made.txt"
+        result = self.invoke(*self.graph_run_args())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status = self.status_of(result)
+        worktree = Path(status["worktree"])
+
+        indexed = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual(indexed[:2], ["cli", "index_repository"])
+        self.assertEqual(indexed[indexed.index("--repo-path") + 1], str(worktree))
+        self.assertNotEqual(indexed[indexed.index("--repo-path") + 1], str(self.workspace))
+        # full, never fast/moderate: those apply the built-in skip-list, which drops
+        # whole source directories and still reports success.
+        self.assertEqual(indexed[indexed.index("--mode") + 1], "full")
+
+        project = indexed[indexed.index("--name") + 1]
+        self.assertEqual(status["graph_project"], project)
+        # The worker is USELESS without the project name, so it must reach the prompt.
+        agy_argv = json.loads(Path(self.env["FAKE_RECORD"]).read_text(encoding="utf-8"))
+        self.assertIn(project, agy_argv[agy_argv.index("-p") + 1])
+
+    def test_pruned_worktree_drops_its_index_but_keeps_the_name(self) -> None:
+        # The distinction a live smoke run exposed and the stub cases could not: every
+        # other graph case produces a changed file, so nothing exercised the prune path.
+        # Nulling the name there made a SUCCESSFUL index read identically to a failed
+        # one, which is the single thing a grader must not misread.
+        self.git_workspace()
+        record = self.fake_graph_bin()
+        result = self.invoke(*self.graph_run_args())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status = self.status_of(result)
+        self.assertEqual(status["changed_files"], [])
+        self.assertFalse(Path(status["worktree"]).exists())
+        self.assertIsNotNone(status["graph_project"])
+        self.assertFalse(status["graph_project_retained"])
+        # The stub records only its last argv, so a dropped index is what it now holds.
+        self.assertEqual(json.loads(record.read_text(encoding="utf-8"))[:2],
+                         ["cli", "delete_project"])
+
+    def test_graph_index_failure_never_fails_the_delegation(self) -> None:
+        # The graph is an accelerator, not a dependency. A broken or absent binary must
+        # cost the worker its graph note and nothing else.
+        self.git_workspace()
+        self.fake_graph_bin(exit_code=1)
+        self.env["FAKE_RECORD"] = str(self.base / "agy-argv.json")
+        self.env["FAKE_TOUCH"] = "made.txt"
+        result = self.invoke(*self.graph_run_args())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status = self.status_of(result)
+        self.assertIsNone(status["graph_project"])
+        agy_argv = json.loads(Path(self.env["FAKE_RECORD"]).read_text(encoding="utf-8"))
+        self.assertNotIn("CODE GRAPH", agy_argv[agy_argv.index("-p") + 1])
+
+    def test_graph_index_survives_a_missing_binary(self) -> None:
+        self.git_workspace()
+        self.env["DELEGATE_GRAPH_BIN"] = str(self.base / "no-such-graph-binary")
+        self.env["FAKE_TOUCH"] = "made.txt"
+        result = self.invoke(*self.graph_run_args())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(self.status_of(result)["graph_project"])
+
+    def test_no_graph_index_leaves_the_binary_uncalled(self) -> None:
+        self.git_workspace()
+        record = self.fake_graph_bin()
+        self.env["FAKE_TOUCH"] = "made.txt"
+        result = self.invoke(*self.run_args("implementation-auto", model="implementation"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(record.exists())
+        self.assertIsNone(self.status_of(result)["graph_project"])
 
     def test_stream_result_telemetry_lands_in_status_and_ledger(self) -> None:
         self.env["FAKE_STDOUT"] = self.stream_lines()

@@ -35,6 +35,19 @@ STRUCTURED_REQUIREMENT = (
 )
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schemas" / "delegate-result.schema.json"
 CONVERSATION_RE = re.compile(r"^[0-9a-fA-F][0-9a-fA-F-]{7,63}$")
+GRAPH_BIN = os.environ.get("DELEGATE_GRAPH_BIN") or "codebase-memory-mcp"
+GRAPH_INDEX_TIMEOUT_SECONDS = 180
+GRAPH_NOTE = (
+    "\n\nCODE GRAPH: this worktree is indexed as codebase-memory-mcp project "
+    "`{project}`, rooted at YOUR working directory. Pass `project: \"{project}\"` on "
+    "every call and prefer `search_graph` / `trace_path` / `get_code_snippet` over "
+    "grepping-and-inferring for structural questions (callers, callees, reachability). "
+    "Caveats: the index is a snapshot taken BEFORE your edits, so re-check with "
+    "`check_index_coverage` before citing and read the source when freshness is not "
+    "`metadata_match`; coverage is best-effort, so an empty graph result is NOT proof "
+    "that nothing calls something — confirm every negative or exhaustive claim by "
+    "reading. The graph finds things; it does not warrant them."
+)
 
 
 class DelegateError(Exception):
@@ -234,6 +247,60 @@ def git_worktree(workspace: Path, run_dir: Path) -> Path:
     return worktree
 
 
+def index_worktree(worktree: Path, run_id: str) -> str | None:
+    """Index the per-run worktree so graph tools are rooted where the worker EDITS.
+
+    The worktree path carries a per-run UUID, so the caller cannot pre-index it: any
+    project the caller indexed at the `--workspace` path is rooted in a DIFFERENT tree.
+    Measured 2026-08-16 (chatgpt-cli PR #13, conversation 1bf333b7): a worker told to
+    use a project indexed at the workspace path was editing this worktree instead, and
+    `index_status` reported `canonical_root` as the ORIGINAL repository — a third tree,
+    on a different branch — so `check_index_coverage` resolved against files belonging
+    to none of the work. It happened to answer `metadata_changed`, the safe advice, by
+    the wrong route.
+
+    `--mode full` is not a preference. `fast` and `moderate` apply the tool's built-in
+    skip-list, which drops whole source directories and still reports `status: indexed`
+    — on that repository, 97 nodes against full's 2102. Let the repository's own
+    `.cbmignore` decide exclusions; a mode that silently drops the source is
+    indistinguishable from one that worked.
+
+    Best-effort by construction: the graph is an accelerator, not a dependency, so a
+    missing binary, a non-zero exit, or a slow index degrades to None and the worker
+    simply gets no graph note. It must never fail a delegation that would otherwise run.
+    """
+    project = f"delegation-{run_id}"
+    try:
+        indexed = subprocess.run(
+            [GRAPH_BIN, "cli", "index_repository",
+             "--repo-path", str(worktree), "--mode", "full", "--name", project],
+            shell=False, check=False, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=GRAPH_INDEX_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return project if indexed.returncode == 0 else None
+
+
+def drop_graph_project(project: str) -> None:
+    """Discard a run's index. Paired with pruning, so indexes track live worktrees.
+
+    Only called when the worktree itself is pruned for having produced no changes: a
+    worktree that KEPT a diff is about to be graded, and its graph is the instrument
+    for that. Best-effort like the indexing it undoes — never raises.
+    """
+    try:
+        subprocess.run(
+            [GRAPH_BIN, "cli", "delete_project", "--project", project],
+            shell=False, check=False, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=GRAPH_INDEX_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def worktree_changes(worktree: Path) -> list[str]:
     listing = subprocess.run(
         ["git", "-C", str(worktree), "status", "--porcelain"],
@@ -388,6 +455,16 @@ def command_run(args: argparse.Namespace) -> int:
         git_worktree(workspace, run_dir) if args.profile == "implementation-auto" else None
     )
     run_cwd = worktree if worktree is not None else workspace
+    # AFTER the worktree exists, never before: its path carries this run's UUID, so a
+    # project indexed by the caller is rooted in a different tree than the one the
+    # worker edits. That ordering is the whole defect this closes.
+    graph_project = (
+        index_worktree(worktree, run_dir.name)
+        if worktree is not None and args.graph_index
+        else None
+    )
+    if graph_project is not None:
+        prompt += GRAPH_NOTE.format(project=graph_project)
     argv = build_run_argv(
         args.agy_bin, args.profile, model, provider_log, prompt,
         workdir=run_cwd, structured=args.structured, resume=resume,
@@ -406,10 +483,24 @@ def command_run(args: argparse.Namespace) -> int:
     }
     if worktree is not None:
         changed = worktree_changes(worktree)
+        graph_retained = graph_project is not None
         if not changed:
             prune_worktree(workspace, worktree)
+            if graph_project is not None:
+                drop_graph_project(graph_project)
+                graph_retained = False
         status["worktree"] = str(worktree)
         status["changed_files"] = changed
+        # TWO FACTS, AND COLLAPSING THEM LOSES THE ONE THAT MATTERS. `graph_project` is
+        # what the worker was TOLD — null means it got no graph, which is the thing a
+        # grader must not mistake for "had one and ignored it". `graph_project_retained`
+        # is whether that index still exists to query: false after an unchanged worktree
+        # is pruned and its index dropped with it. Nulling the name on prune (the first
+        # cut of this) made a successful index indistinguishable from a failed one in
+        # the status — caught by a live smoke run, not by the unit tests, because the
+        # stub cases all produced a changed file.
+        status["graph_project"] = graph_project
+        status["graph_project_retained"] = graph_retained
         structured = status.get("structured")
         if isinstance(structured, dict) and isinstance(
             structured.get("claimed_files_changed"), list
@@ -449,6 +540,11 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--resume-conversation")
     run.add_argument("--state-root", default=str(Path.home() / ".codex/state/delegate-to-antigravity"))
     run.add_argument("--agy-bin", default="agy")
+    # Default ON: a worker holding graph tools rooted in the wrong tree is the defect
+    # this closes, and opt-in defaults are the ones nobody opts into. Off for callers
+    # who do not want a per-run index built, or who have no graph binary worth invoking.
+    run.add_argument("--no-graph-index", dest="graph_index", action="store_false")
+    run.set_defaults(graph_index=True)
     run.set_defaults(handler=command_run)
     return result
 
