@@ -48,6 +48,7 @@ class DelegateError(Exception):
 def build_run_argv(
     agy_bin: str, profile: str, model: str, log_file: Path, prompt: str,
     workdir: Path, structured: bool = False, resume: str | None = None,
+    timeout: int = DEFAULT_TIMEOUT_SECONDS,
 ) -> list[str]:
     """Build the only provider invocation this adapter permits.
 
@@ -55,8 +56,24 @@ def build_run_argv(
     home-rooted worktrees), headless accept-edits without it writes into Antigravity's
     own scratch workspace (`~/.gemini/antigravity-cli/scratch/`) instead of the cwd,
     while still reporting SUCCESS. The claims_match check caught it live.
+
+    ``--print-timeout`` is mandatory for the same class of reason: it defaults to
+    **5m0s** inside antigravity-cli, and the adapter's own ``--timeout`` governs only
+    how long this process waits — so a caller asking for 2400 s got a worker killed at
+    300. Measured 2026-08-14, twice, on the two longest implementation legs run to that
+    date: both died at 291 s and 297 s with
+    ``connecting to sandbox server: ... recvmsg: connection reset by peer``, which reads
+    like infrastructure flakiness and is not. The read-only legs in the same session
+    (27 s, 61 s) finished inside the default and never saw it, which is exactly why the
+    cap stayed invisible: it only bites the runs long enough to be worth delegating.
+
+    Kept slightly under the adapter's own deadline so the worker hits ITS timeout first
+    and the stream still carries a provider-side result, rather than this process
+    reaping it and leaving the run with no explanation of what happened.
     """
-    argv = [agy_bin, "--model", model, "--add-dir", str(workdir)]
+    print_timeout = max(60, timeout - 30)
+    argv = [agy_bin, "--model", model, "--add-dir", str(workdir),
+            "--print-timeout", f"{print_timeout}s"]
     if profile == "review":
         argv.extend(["--mode", "plan", "--sandbox"])
     elif profile == "implementation-auto":
@@ -374,6 +391,7 @@ def command_run(args: argparse.Namespace) -> int:
     argv = build_run_argv(
         args.agy_bin, args.profile, model, provider_log, prompt,
         workdir=run_cwd, structured=args.structured, resume=resume,
+        timeout=args.timeout,
     )
     exit_value, stopped = run_provider(
         argv, run_cwd, state_root, stdout_log, stderr_log, args.timeout,

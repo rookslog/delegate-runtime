@@ -161,6 +161,25 @@ class AgyDelegateTests(unittest.TestCase):
     def status_of(self, result: subprocess.CompletedProcess[str]) -> dict:
         return json.loads(result.stderr.strip().splitlines()[-1])
 
+    def test_print_timeout_is_pinned_to_the_caller_deadline(self) -> None:
+        """antigravity-cli's --print-timeout defaults to 5m, and the adapter's own
+        --timeout governs only how long THIS process waits. Without passing it
+        through, a caller asking for 40 minutes got a worker killed at 5 and a
+        `connecting to sandbox server` error that reads like infrastructure.
+        Measured twice on 2026-08-14 (291 s and 297 s) before this was found."""
+        record = self.base / "print-timeout-argv.json"
+        self.env["FAKE_RECORD"] = str(record)
+        # `review` rather than `implementation-auto`: the flag is set in the base
+        # argv, before the profile branch, so this pins it for both without the
+        # git-repository fixture the writing profile requires.
+        result = self.invoke(*self.run_args("review", timeout="2400"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = json.loads(record.read_text(encoding="utf-8"))
+        self.assertIn("--print-timeout", argv)
+        # Under the adapter's deadline, so the worker times out first and the
+        # stream still carries a provider-side result to read.
+        self.assertEqual(argv[argv.index("--print-timeout") + 1], "2370s")
+
     def test_review_uses_static_sandboxed_plan_argv(self) -> None:
         record = self.base / "review-argv.json"
         self.env["FAKE_RECORD"] = str(record)
