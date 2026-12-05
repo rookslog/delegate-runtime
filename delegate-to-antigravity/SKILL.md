@@ -15,7 +15,7 @@ Use the temporary adapter as an explicit worker surface. Codex retains routing, 
 verification. This MVP is manual and intentionally smaller than the deferred provider-neutral
 router.
 
-`delegate-triage` was retired on 2026-11-01. Choose the model, effort and harness from the user's current instructions and the project's AGENTS.md, and state the fit in one line. Define the objective, non-goals, owned files, allowed
+`delegate-triage` is retired. Choose the model, effort and harness from the user's current instructions and the project's AGENTS.md, and state the fit in one line. Define the objective, non-goals, owned files, allowed
 effects, validation, return shape, and escalation conditions. Give one writer a checkout.
 
 **Required per spawn — v2 intent/outcome records (intent-writer, B-7):** write an intent

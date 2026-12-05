@@ -10,7 +10,7 @@ description: Use when Codex should delegate bounded implementation, review, inve
 Use Claude as an external worker while Codex retains routing, ownership, integration, and final
 verification. This is a user-level **preview MVP**; a canonical installer may replace it.
 
-`delegate-triage` was retired on 2026-11-01. Choose the model, effort and harness from the user's current instructions and the project's AGENTS.md, and state the fit in one line.
+`delegate-triage` is retired. Choose the model, effort and harness from the user's current instructions and the project's AGENTS.md, and state the fit in one line.
 
 ## Workflow
 
