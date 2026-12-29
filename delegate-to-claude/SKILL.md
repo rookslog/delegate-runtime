@@ -10,22 +10,13 @@ description: Use when Codex should delegate bounded implementation, review, inve
 Use Claude as an external worker while Codex retains routing, ownership, integration, and final
 verification. This is a user-level **preview MVP**; a canonical installer may replace it.
 
-**REQUIRED SUB-SKILL:** Use Codex `delegate-triage` to decide whether delegation is warranted
-and to bound the task packet. Select the Claude model and effort from Claude's canonical routing
-sources under `~/.claude/skills/delegate-triage/` (currently
-`/Users/rookslog/.claude/skills/delegate-triage/`). Ask each Claude worker to invoke its own
-`$delegate-triage` skill before creating descendants.
+`delegate-triage` is retired. Choose the model, effort and harness from the user's current instructions and the project's AGENTS.md, and state the fit in one line.
 
 ## Workflow
 
-1. **Route.** Read Claude's canonical
-   [`SKILL.md`](/Users/rookslog/.claude/skills/delegate-triage/SKILL.md),
-   [`ROUTES.md`](/Users/rookslog/.claude/skills/delegate-triage/ROUTES.md), and non-expired
-   [`STATE.md`](/Users/rookslog/.claude/skills/delegate-triage/STATE.md) completely. Resolve
-   their relative references from that Claude skill directory. State planned model, effort,
+1. **Route.** State planned model, effort,
    permission mode, task class, route/W-ID, nearest alternative, and falsifier. Apply explicit
-   user and project routing instructions as the more-specific overlay and record deviations from
-   the base table.
+   user and project routing instructions.
 2. **Packet.** Define objective, non-goals, owned files, allowed effects, required sources,
    authoritative artifact owner, output transport, integration mode, validation, return shape,
    and escalation conditions. Use

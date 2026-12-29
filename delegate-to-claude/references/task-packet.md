@@ -5,8 +5,7 @@ Use this positive contract. Omit optional controls only deliberately.
 ```markdown
 # Task: <bounded title>
 
-Invoke `$delegate-triage` before creating descendants. You are not alone in the codebase; never
-revert others' work.
+You are not alone in the codebase; never revert others' work.
 
 ## Objective
 <one testable outcome>
