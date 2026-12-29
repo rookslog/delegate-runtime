@@ -44,7 +44,8 @@ highest-probability quiet-non-compliance point (pilot §5 F-7).
      with `--sandbox` it is not a hard boundary (upstream antigravity-cli issue #36,
      bypassSandbox auto-approval escape); the worktree is the write boundary. Use only
      with exact write ownership. Worktree bytes count against the adapter state budget
-     while the run lasts; after landing or rejecting the diff, `git worktree remove` it.
+     while the run lasts; after landing or rejecting the diff, `git worktree remove` it
+     and, when `graph_project_retained` is true, run `codebase-memory-mcp cli delete_project --project <graph_project>`.
 4. Run `agy_delegate.py run --help`, then invoke `run` with the profile, exact model, absolute
    workspace, and prompt file.
 5. Let the foreground command finish. Inspect its stdout, stderr status, and private run directory
