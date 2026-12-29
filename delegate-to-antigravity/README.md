@@ -38,7 +38,8 @@ status line (and the append-only `jobs.jsonl` ledger beside the state root) carr
 and — for implementation runs — the worktree path plus `changed_files` measured by
 `git status --porcelain`, never taken from the worker's own report. An unchanged worktree is
 pruned; a changed one is left in place for the caller to review, land, and then
-`git worktree remove`.
+`git worktree remove`. When the status line has `graph_project_retained: true`, also run
+`codebase-memory-mcp cli delete_project --project <graph_project>`.
 
 `--structured` enforces the shipped `schemas/delegate-result.schema.json` on the worker's final
 result (`outcome`, `summary`, `claimed_files_changed`, `verification_attempted`,

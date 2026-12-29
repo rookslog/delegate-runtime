@@ -247,7 +247,9 @@ def git_worktree(workspace: Path, run_dir: Path) -> Path:
     return worktree
 
 
-def index_worktree(worktree: Path, run_id: str) -> str | None:
+def index_worktree(
+    worktree: Path, run_id: str, timeout: float = GRAPH_INDEX_TIMEOUT_SECONDS,
+) -> str | None:
     """Index the per-run worktree so graph tools are rooted where the worker EDITS.
 
     The worktree path carries a per-run UUID, so the caller cannot pre-index it: any
@@ -276,29 +278,31 @@ def index_worktree(worktree: Path, run_id: str) -> str | None:
              "--repo-path", str(worktree), "--mode", "full", "--name", project],
             shell=False, check=False, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=GRAPH_INDEX_TIMEOUT_SECONDS,
+            timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError):
         return None
     return project if indexed.returncode == 0 else None
 
 
-def drop_graph_project(project: str) -> None:
+def drop_graph_project(project: str) -> bool:
     """Discard a run's index. Paired with pruning, so indexes track live worktrees.
 
     Only called when the worktree itself is pruned for having produced no changes: a
     worktree that KEPT a diff is about to be graded, and its graph is the instrument
-    for that. Best-effort like the indexing it undoes — never raises.
+    for that. Best-effort like the indexing it undoes — never raises;
+    returns True only when the deletion is confirmed.
     """
     try:
-        subprocess.run(
+        dropped = subprocess.run(
             [GRAPH_BIN, "cli", "delete_project", "--project", project],
             shell=False, check=False, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=GRAPH_INDEX_TIMEOUT_SECONDS,
+            timeout=30,
         )
     except (OSError, subprocess.SubprocessError):
-        pass
+        return False
+    return dropped.returncode == 0
 
 
 def worktree_changes(worktree: Path) -> list[str]:
@@ -458,20 +462,26 @@ def command_run(args: argparse.Namespace) -> int:
     # AFTER the worktree exists, never before: its path carries this run's UUID, so a
     # project indexed by the caller is rooted in a different tree than the one the
     # worker edits. That ordering is the whole defect this closes.
+    # Indexing spends the caller's deadline, never adds to it: at most a quarter of it.
+    started = time.monotonic()
     graph_project = (
-        index_worktree(worktree, run_dir.name)
+        index_worktree(
+            worktree, run_dir.name, min(GRAPH_INDEX_TIMEOUT_SECONDS, args.timeout / 4),
+        )
         if worktree is not None and args.graph_index
         else None
     )
     if graph_project is not None:
         prompt += GRAPH_NOTE.format(project=graph_project)
+    spent = round(time.monotonic() - started) if worktree is not None and args.graph_index else 0
+    remaining = max(1, args.timeout - spent)
     argv = build_run_argv(
         args.agy_bin, args.profile, model, provider_log, prompt,
         workdir=run_cwd, structured=args.structured, resume=resume,
-        timeout=args.timeout,
+        timeout=remaining,
     )
     exit_value, stopped = run_provider(
-        argv, run_cwd, state_root, stdout_log, stderr_log, args.timeout,
+        argv, run_cwd, state_root, stdout_log, stderr_log, remaining,
     )
     try:
         sys.stdout.write(stdout_log.read_text(encoding="utf-8", errors="replace"))
@@ -487,8 +497,7 @@ def command_run(args: argparse.Namespace) -> int:
         if not changed:
             prune_worktree(workspace, worktree)
             if graph_project is not None:
-                drop_graph_project(graph_project)
-                graph_retained = False
+                graph_retained = not drop_graph_project(graph_project)
         status["worktree"] = str(worktree)
         status["changed_files"] = changed
         # TWO FACTS, AND COLLAPSING THEM LOSES THE ONE THAT MATTERS. `graph_project` is
