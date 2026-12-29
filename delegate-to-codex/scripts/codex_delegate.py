@@ -63,6 +63,7 @@ def price_usage(usage: dict[str, int], model: str, prices: dict) -> dict:
 def append_ledger(ledger: Path, row: dict) -> None:
     ledger.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(ledger, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    os.fchmod(fd, 0o600)  # the mode above applies only when the file is created
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, separators=(",", ":"), ensure_ascii=False) + "\n")
 
@@ -88,7 +89,7 @@ def command_run(args: argparse.Namespace) -> int:
         cmd.append("--ephemeral")
     if args.out:
         cmd += ["-o", args.out]
-    cmd.append(prompt)
+    cmd.append("-")  # prompt goes through stdin: no option parsing, not visible in ps
 
     usage: dict[str, int] = {k: 0 for k in USAGE_KEYS}
     turns = 0
@@ -97,9 +98,10 @@ def command_run(args: argparse.Namespace) -> int:
     timed_out = False
     stderr_tail: list[str] = []
 
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
     try:
-        out, err = proc.communicate(timeout=args.timeout)
+        out, err = proc.communicate(prompt, timeout=args.timeout)
     except subprocess.TimeoutExpired:
         proc.kill()
         out, err = proc.communicate()
